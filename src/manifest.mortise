@@ -185,6 +185,7 @@ private void parseTargetsInto(Doc& doc, s32 arr, char[] kindName, Manifest& m, b
         names.add(name);
         s32 src = doc.child(t, "sources");
         if (src < 0 || !doc.isArray(src)) { fail(m, concat("目标缺少 sources：", name)); return; }
+        if (srcs.length() > 0) srcs.ch('\0');
         if (isBin) m.binSrcStart[i] = srcs.length(); else m.libSrcStart[i] = srcs.length();
         usize ns = doc.count(src);
         usize k = 0;
@@ -193,7 +194,6 @@ private void parseTargetsInto(Doc& doc, s32 arr, char[] kindName, Manifest& m, b
             char[] raw = (s2 >= 0) ? doc.str(s2) : null;
             if (raw == null || len(raw) == 0) { fail(m, concat("源文件名为空：", name)); return; }
             char[] abs = normalize(join(m.root, raw));
-            if (srcs.length() > 0) srcs.ch('\0');
             srcs.add(abs);
             k = k + 1;
         }

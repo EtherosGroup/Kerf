@@ -211,6 +211,41 @@ expect_exit "依赖环退出码 3" 3 $?
 expect_has "依赖环报错" "依赖环" ../../cycle.txt
 cd ../..
 
+# ---- 多 bin 目标：并行调度 ----
+mkdir -p multi/src
+cat > multi/kerf.json <<'EOF'
+{
+  "schema": 1,
+  "package": { "name": "kmulti", "version": "0.1.0" },
+  "build": { "target": "host", "gc": true },
+  "targets": { "bin": [
+    { "name": "a", "sources": ["src/a.mortise"] },
+    { "name": "b", "sources": ["src/b.mortise"] }
+  ] },
+  "dependencies": {}
+}
+EOF
+cat > multi/src/a.mortise <<'EOF'
+package kmulti;
+namespace binA;
+import mortise.io.stdio::*;
+s32 main(char** args) { println("A"); return 0; }
+EOF
+cat > multi/src/b.mortise <<'EOF'
+package kmulti;
+namespace binB;
+import mortise.io.stdio::*;
+s32 main(char** args) { println("B"); return 0; }
+EOF
+cd multi
+"$KERF" build -j 2 > ../multi.txt 2>&1
+expect_exit "多 bin 构建退出码 0" 0 $?
+[ -x build/kerf/dev/host/a ] && [ -x build/kerf/dev/host/b ] && ok "多 bin 产出两个 ELF" || bad "多 bin 产物缺失"
+"$KERF" run > ../multirun.txt 2>&1
+expect_exit "多 bin run 退出码 0" 0 $?
+expect_has "多 bin run 取第一个目标" "A" ../multirun.txt
+cd ..
+
 # ---- 用法错误 ----
 "$KERF" unknown > unknown.txt 2>&1
 expect_exit "未知命令退出码 2" 2 $?
