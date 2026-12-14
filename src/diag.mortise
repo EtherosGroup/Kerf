@@ -1,0 +1,85 @@
+/*
+ * kerf.diag —— mortisec 诊断渲染
+ *
+ * 输入是 mortisec --check --diagnostics-json 的输出文件
+ * 人类可读格式：path:line:col: error: message；--json 时一条诊断一行对象
+ */
+
+package kerf;
+
+namespace diag;
+
+import kerf.text::*;
+import kerf.fsutil::*;
+import kerf.jdoc::*;
+import mortise.io.stdio::*;
+
+/* 统计错误条数（不输出） */
+public s32 countErrors(char[] jsonPath) {
+    char[] txt = readText(jsonPath);
+    if (txt == null) return 0;
+    Doc d = new Doc(txt);
+    if (!d.ok()) return 0;
+    s32 arr = d.child(d.root(), "diagnostics");
+    if (arr < 0) return 0;
+    usize n = d.count(arr);
+    s32 errors = 0;
+    usize i = 0;
+    while (i < n) {
+        s32 it = d.at(arr, i);
+        char[] sev = d.str(d.child(it, "severity"));
+        if (sev != null && eq(sev, "error")) errors = errors + 1;
+        i = i + 1;
+    }
+    return errors;
+}
+
+/* 渲染诊断；返回错误条数 */
+public s32 render(char[] jsonPath, bool asJson, char[] fallbackFile) {
+    char[] txt = readText(jsonPath);
+    if (txt == null) return 0;
+    Doc d = new Doc(txt);
+    if (!d.ok()) return 0;
+    s32 arr = d.child(d.root(), "diagnostics");
+    if (arr < 0) return 0;
+    usize n = d.count(arr);
+    s32 errors = 0;
+    usize i = 0;
+    while (i < n) {
+        s32 it = d.at(arr, i);
+        s32 fileNode = d.child(it, "file");
+        char[] file = (fileNode >= 0) ? d.str(fileNode) : null;
+        if (file == null || len(file) == 0) file = fallbackFile;
+        s32 line = d.integer(d.child(it, "line"), 0);
+        s32 col = d.integer(d.child(it, "col"), 0);
+        char[] sev = d.str(d.child(it, "severity"));
+        char[] msg = d.str(d.child(it, "message"));
+        bool isErr = sev == null || eq(sev, "error");
+        if (isErr) errors = errors + 1;
+        Text t = new Text(256);
+        if (asJson) {
+            t.add("{\"event\":\"diagnostic\",\"severity\":");
+            jsonString(t, isErr ? "error" : "warning");
+            t.add(",\"file\":");
+            jsonString(t, file == null ? "" : file);
+            t.add(",\"line\":");
+            t.num((s64)line);
+            t.add(",\"col\":");
+            t.num((s64)col);
+            t.add(",\"message\":");
+            jsonString(t, msg == null ? "" : msg);
+            t.add("}");
+        } else {
+            t.add(file == null ? "?" : file);
+            t.ch(':');
+            t.num((s64)line);
+            t.ch(':');
+            t.num((s64)col);
+            t.add(isErr ? ": error: " : ": warning: ");
+            t.add(msg == null ? "" : msg);
+        }
+        println(t.value());
+        i = i + 1;
+    }
+    return errors;
+}

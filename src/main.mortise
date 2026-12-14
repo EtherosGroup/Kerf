@@ -1,0 +1,493 @@
+/*
+ * kerf.main —— 命令行入口
+ *
+ * 退出码：0 成功 / 1 构建失败 / 2 用法或清单错误 / 3 依赖解析错误
+ * run 的退出码透传被运行程序（被信号终止时为 128+signo）
+ */
+
+package kerf;
+
+namespace app;
+
+import kerf.text::*;
+import kerf.fsutil::*;
+import kerf.manifest::*;
+import kerf.graph::*;
+import kerf.plan::*;
+import kerf.exec::*;
+import kerf.diag::*;
+import kerf.cli::*;
+import mortise.lang.system::*;
+import mortise.lang.process::*;
+import mortise.io.fs::*;
+import mortise.io.stdio::*;
+
+char[] KERF_VERSION() { return "0.1.0"; }
+
+s32 fail(char[] what, char[] detail, s32 code) {
+    Text t = new Text(256);
+    t.add("错误：");
+    t.add(what);
+    t.add("：");
+    t.add(detail);
+    println(t.value());
+    return code;
+}
+
+char[] manifestPathOf(Cli& c) {
+    if (len(c.manifestPath) > 0) return normalize(c.manifestPath);
+    return normalize("kerf.json");
+}
+
+s32 jobsOf(Cli& c) {
+    if (c.jobs > 0) return c.jobs;
+    return cpuCount();
+}
+
+/* 包名合法性：标识符用点分隔，只允许字母数字与下划线 */
+bool validPackageName(char[] name) {
+    usize n = len(name);
+    if (n == 0) return false;
+    usize i = 0;
+    while (i < n) {
+        char c = name[i];
+        bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                  c == '_' || c == '.';
+        if (!ok) return false;
+        i = i + 1;
+    }
+    return name[0] != '.' && name[n - 1] != '.';
+}
+
+public class Project {
+    public Manifest manifest;
+    public Graph graph;
+    public s32 code;
+    public char[] message;
+
+    public Project() {
+        this.manifest = new Manifest();
+        this.graph = new Graph();
+        this.code = 0;
+        this.message = "";
+    }
+}
+
+void printVersion() {
+    print("kerf ");
+    println(KERF_VERSION());
+    char[] mc = resolveMortisec(normalize("."));
+    if (mc == null) {
+        println("mortisec 无");
+        return;
+    }
+    char[] tmp = "/tmp/kerf-version.txt";
+    char[] err = "/tmp/kerf-version.err";
+    s32[1] st = new s32[1];
+    runCaptured(mc, "--version", ".", 60000, tmp, err, st);
+    char[] txt = readText(tmp);
+    if (txt != null) print(txt);
+    remove(tmp);
+    remove(err);
+}
+
+/* ---- new / init ---- */
+
+s32 cmdNew(Cli& c) {
+    usize n = valueCount(c);
+    if (n != 1) {
+        println("错误：用法：kerf new <名字>");
+        return 2;
+    }
+    char[] name = blobAt(c.values, 0);
+    if (!validPackageName(name)) return fail("包名非法", name, 2);
+    char[] dir = normalize(name);
+    if (isDir(dir)) return fail("目录已存在", name, 2);
+    if (mkdirAll(dir) != 0) return fail("无法创建目录", name, 2);
+    if (writeText(join(dir, "kerf.json"), defaultManifest(name)) != 0) return fail("无法写入清单", name, 2);
+    char[] srcDir = join(dir, "src");
+    mkdirAll(srcDir);
+    if (writeText(join(srcDir, "main.mortise"), defaultMainSource(name)) != 0) return fail("无法写入源文件", name, 2);
+    writeText(join(dir, ".gitignore"), "build/\n");
+    println(concat("创建项目：", name));
+    return 0;
+}
+
+s32 cmdInit(Cli& c) {
+    char[] cwd = heapChars(4096);
+    s32 cwn = getcwd(cwd);
+    if (cwn <= 0) return fail("无法取得当前目录", "", 2);
+    char[] root = normalize(slice(cwd, 0, (usize)cwn));
+    char[] mf = join(root, "kerf.json");
+    if (exists(mf)) return fail("清单已存在", mf, 2);
+    char[] name = baseOf(root);
+    if (!validPackageName(name)) return fail("包名非法", name, 2);
+    if (writeText(mf, defaultManifest(name)) != 0) return fail("无法写入清单", mf, 2);
+    char[] srcDir = join(root, "src");
+    mkdirAll(srcDir);
+    char[] mainPath = join(srcDir, "main.mortise");
+    if (!exists(mainPath)) writeText(mainPath, defaultMainSource(name));
+    println(concat("初始化项目：", name));
+    return 0;
+}
+
+/* ---- 工程加载 ---- */
+
+s32 loadProject(Cli& c, Project& out) {
+    char[] mf = manifestPathOf(c);
+    out.manifest = load(mf);
+    if (!out.manifest.ok) return fail("清单", out.manifest.error, 2);
+    if (!packageSelected(c, out.manifest.name)) return fail("包未选中", out.manifest.name, 2);
+    out.graph = loadGraph(&out.manifest);
+    if (!out.graph.ok) return fail("依赖", out.graph.error, 3);
+    char[] imps = imports(allSources(&out.manifest));
+    char[] missing = missingImports(&out.manifest, &out.graph, imps);
+    usize nm = blobCount(missing);
+    if (nm > 0) {
+        usize i = 0;
+        while (i < nm) {
+            println(concat("错误：未声明的依赖：", blobAt(missing, i)));
+            i = i + 1;
+        }
+        return 3;
+    }
+    return 0;
+}
+
+/* 语义检查阶段；返回错误条数 */
+s32 runChecks(Plan& p, bool onlyDirty) {
+    s32 errors = 0;
+    char[] tmpDir = join(p.root, "build/kerf/tmp");
+    mkdirAll(tmpDir);
+    char[] outPath = join(tmpDir, "check.json");
+    char[] errPath = join(tmpDir, "check.err");
+    s32[1] st = new s32[1];
+    usize i = 0;
+    while (i < p.count) {
+        if (!onlyDirty || p.units[i].dirty) {
+            char[] argv = checkArgv(p, p.units[i].sources);
+            s32 rc = runCaptured(p.mortisec, argv, p.root, 600000, outPath, errPath, st);
+            char[] primary = blobCount(p.units[i].sources) > 0 ? blobAt(p.units[i].sources, 0) : "";
+            s32 e = render(outPath, p.json, primary);
+            if (rc != 0 && e == 0) {
+                char[] err = readText(errPath);
+                if (err != null && len(err) > 0) {
+                    print(err);
+                    if (len(err) > 0 && err[len(err) - 1] != '\n') newline();
+                }
+                errors = errors + 1;
+            } else {
+                errors = errors + e;
+            }
+        }
+        i = i + 1;
+    }
+    return errors;
+}
+
+s32 cmdCheck(Cli& c) {
+    Project pr = new Project();
+    s32 code = loadProject(c, pr);
+    if (code != 0) return code;
+    Plan p = make(&pr.manifest, &pr.graph, c);
+    if (!p.ok) return fail("构建", p.error, 2);
+    s32 errors = runChecks(p, false);
+    if (errors > 0) {
+        if (c.json) println("{\"event\":\"finished\",\"ok\":false}");
+        return 1;
+    }
+    if (!c.quiet && !c.json) println("检查通过");
+    if (c.json) println("{\"event\":\"finished\",\"ok\":true}");
+    return 0;
+}
+
+s32 cmdBuild(Cli& c) {
+    Project pr = new Project();
+    s32 code = loadProject(c, pr);
+    if (code != 0) return code;
+    Plan p = make(&pr.manifest, &pr.graph, c);
+    if (!p.ok) return fail("构建", p.error, 2);
+    char[] lockErr = lockBuild(p.root);
+    if (len(lockErr) > 0) return fail("构建", lockErr, 2);
+    s32 errors = runChecks(p, true);
+    if (errors > 0) {
+        unlockBuild(p.root);
+        if (c.json) println("{\"event\":\"finished\",\"ok\":false}");
+        return 1;
+    }
+    s32 failed = runPlan(p, jobsOf(c));
+    if (failed != 0) reportFailures(p);
+    if (failed == 0) {
+        usize i = 0;
+        while (i < p.count) {
+            if (p.units[i].dirty) saveFingerprint(p, &p.units[i]);
+            i = i + 1;
+        }
+    }
+    unlockBuild(p.root);
+    if (failed != 0) {
+        if (c.json) println("{\"event\":\"finished\",\"ok\":false}");
+        return 1;
+    }
+    if (c.json) {
+        Text t = new Text(256);
+        t.add("{\"event\":\"finished\",\"ok\":true,\"units\":");
+        t.num((s64)p.count);
+        t.add("}");
+        println(t.value());
+    } else if (!c.quiet) {
+        Text t = new Text(256);
+        t.add("完成 ");
+        t.add(p.profile);
+        t.add(" ");
+        t.add(p.target);
+        t.add(" 单元 ");
+        t.num((s64)p.count);
+        println(t.value());
+    }
+    return 0;
+}
+
+s32 cmdRun(Cli& c) {
+    s32 rc = cmdBuild(c);
+    if (rc != 0) return rc;
+    Project pr = new Project();
+    s32 code = loadProject(c, pr);
+    if (code != 0) return code;
+    Plan p = make(&pr.manifest, &pr.graph, c);
+    if (!p.ok) return fail("构建", p.error, 2);
+    if (p.count == 0) return fail("没有可运行目标", pr.manifest.name, 2);
+    char[] exe = copyOf(p.units[0].outPath);
+    if (!isFile(exe)) return fail("产物缺失", exe, 1);
+    char[] argv = copyOf(c.runArgs);
+    s32[1] st = new s32[1];
+    s32 pid = spawn(exe, argv, p.root, -1, -1);
+    if (pid <= 0) return fail("无法启动", exe, 1);
+    if (wait(pid, st) != 0) return fail("等待子进程", exe, 1);
+    if (!exited(st[0])) return 128 + termSig(st[0]);
+    return exitCode(st[0]);
+}
+
+/* ---- clean / doctor / metadata / add ---- */
+
+s32 cmdClean(Cli& c) {
+    char[] mf = manifestPathOf(c);
+    Manifest m = load(mf);
+    char[] root = m.ok ? m.root : dirOf(normalize(mf));
+    char[] dir = join(root, "build/kerf");
+    if (!exists(dir)) {
+        if (!c.quiet) println("构建目录 无");
+        return 0;
+    }
+    if (removeAll(dir) != 0) return fail("删除失败", dir, 1);
+    if (!c.quiet) println(concat("删除：", dir));
+    return 0;
+}
+
+s32 cmdDoctor(Cli& c) {
+    char[] mf = manifestPathOf(c);
+    s32 problems = 0;
+    println(concat("清单 ", normalize(mf)));
+    if (!exists(mf)) {
+        println("错误：清单缺失");
+        return 2;
+    }
+    Manifest m = load(mf);
+    if (!m.ok) {
+        println(concat("错误：清单：", m.error));
+        return 2;
+    }
+    println(concat3("包 ", m.name, concat(" ", m.version)));
+    println(concat("根目录 ", m.root));
+    char[] mc = resolveMortisec(m.root);
+    if (mc == null) {
+        println("错误：工具链：找不到 mortisec");
+        problems = problems + 1;
+    } else {
+        println(concat("工具链 ", mc));
+        char[] tmpDir = join(m.root, "build/kerf/tmp");
+        mkdirAll(tmpDir);
+        char[] tmp = join(tmpDir, "doctor.txt");
+        char[] errPath = join(tmpDir, "doctor.err");
+        s32[1] st = new s32[1];
+        runCaptured(mc, "--version", m.root, 60000, tmp, errPath, st);
+        char[] ver = readText(tmp);
+        if (ver != null) {
+            usize n = blobCount(ver);
+            char[] first = n > 0 ? blobAt(ver, 0) : "";
+            println(concat("版本 ", first));
+        }
+        remove(tmp);
+        remove(errPath);
+    }
+    char[] std = resolveStdlib(m.root, mc);
+    if (std == null) {
+        println("错误：标准库：找不到目录");
+        problems = problems + 1;
+    } else {
+        println(concat("标准库 ", std));
+        char[] h = hashDir(std);
+        if (h == null) {
+            println("错误：标准库：不可读");
+            problems = problems + 1;
+        } else {
+            println(concat("标准库哈希 ", slice(h, 0, 12)));
+        }
+    }
+    char[] buildDir = join(m.root, "build/kerf");
+    if (!ensureWritableDir(buildDir)) {
+        println(concat("错误：构建目录不可写：", buildDir));
+        problems = problems + 1;
+    } else {
+        println(concat("构建目录 ", buildDir));
+    }
+    Graph g = loadGraph(&m);
+    if (!g.ok) {
+        println(concat("错误：依赖：", g.error));
+        problems = problems + 1;
+    } else {
+        println(concat("依赖 ", numStr((s64)g.count)));
+    }
+    if (problems > 0) return 2;
+    println("检查通过");
+    return 0;
+}
+
+s32 cmdMetadata(Cli& c) {
+    Project pr = new Project();
+    s32 code = loadProject(c, pr);
+    if (code != 0) return code;
+    Manifest& m = pr.manifest;
+    Text t = new Text(2048);
+    t.add("{\"format\":\"kerf-metadata/1\",");
+    t.add("\"package\":");
+    jsonString(t, m.name);
+    t.add(",\"version\":");
+    jsonString(t, m.version);
+    t.add(",\"root\":");
+    jsonString(t, m.root);
+    t.add(",\"edition\":");
+    jsonString(t, m.edition);
+    t.add(",\"target\":");
+    jsonString(t, m.buildTarget);
+    t.add(",\"build\":{\"opt\":");
+    t.add(m.opt ? "true" : "false");
+    t.add(",\"gc\":");
+    t.add(m.gc ? "true" : "false");
+    t.add(",\"debug\":");
+    t.add(m.debug ? "true" : "false");
+    t.add(",\"boundsCheck\":");
+    t.add(m.boundsCheck ? "true" : "false");
+    t.add(",\"warnings\":");
+    t.add(m.warnings ? "true" : "false");
+    t.add("},\"targets\":[");
+    usize i = 0;
+    while (i < m.binCount) {
+        if (i > 0) t.ch(',');
+        t.add("{\"kind\":\"bin\",\"name\":");
+        jsonString(t, blobAt(m.binNames, i));
+        t.add(",\"sources\":[");
+        char[] srcs = binSources(&m, i);
+        usize ns = blobCount(srcs);
+        usize k = 0;
+        while (k < ns) {
+            if (k > 0) t.ch(',');
+            jsonString(t, blobAt(srcs, k));
+            k = k + 1;
+        }
+        t.add("]}");
+        i = i + 1;
+    }
+    i = 0;
+    while (i < m.libCount) {
+        if (i > 0 || m.binCount > 0) t.ch(',');
+        t.add("{\"kind\":\"lib\",\"name\":");
+        jsonString(t, blobAt(m.libNames, i));
+        t.add(",\"sources\":[");
+        char[] srcs = libSources(&m, i);
+        usize ns = blobCount(srcs);
+        usize k = 0;
+        while (k < ns) {
+            if (k > 0) t.ch(',');
+            jsonString(t, blobAt(srcs, k));
+            k = k + 1;
+        }
+        t.add("]}");
+        i = i + 1;
+    }
+    t.add("],\"dependencies\":[");
+    i = 0;
+    while (i < m.depCount) {
+        if (i > 0) t.ch(',');
+        t.add("{\"name\":");
+        jsonString(t, blobAt(m.depNames, i));
+        t.add(",\"path\":");
+        jsonString(t, blobAt(m.depPaths, i));
+        t.add("}");
+        i = i + 1;
+    }
+    t.add("]}");
+    println(t.value());
+    return 0;
+}
+
+s32 cmdAdd(Cli& c) {
+    usize n = valueCount(c);
+    if (n != 1) {
+        println("错误：用法：kerf add <依赖> --path <目录>");
+        return 2;
+    }
+    char[] name = blobAt(c.values, 0);
+    if (len(c.addPath) == 0) return fail("缺少参数", "--path", 2);
+    char[] mf = manifestPathOf(c);
+    Manifest m = load(mf);
+    if (!m.ok) return fail("清单", m.error, 2);
+    char[] txt = readText(mf);
+    if (txt == null) return fail("无法读取清单", mf, 2);
+    char[] next = addDepJson(txt, name, c.addPath);
+    if (next == null) return fail("无法写入依赖", name, 2);
+    if (writeText(mf, next) != 0) return fail("无法写入清单", mf, 1);
+    Manifest again = load(mf);
+    if (!again.ok) {
+        writeText(mf, txt);
+        return fail("依赖无效", again.error, 2);
+    }
+    println(concat3("写入依赖 ", name, concat(" ", c.addPath)));
+    return 0;
+}
+
+s32 main(char** args) {
+    Cli c = parse(args);
+    if (!c.ok) return fail("参数", c.error, 2);
+    if (c.help) {
+        print(usage());
+        return 0;
+    }
+    if (c.version) {
+        printVersion();
+        return 0;
+    }
+    char[] cmd = copyOf(c.command);
+    if (len(cmd) == 0) {
+        print(usage());
+        return 2;
+    }
+    if (eq(cmd, "help")) {
+        print(usage());
+        return 0;
+    }
+    if (eq(cmd, "version")) {
+        printVersion();
+        return 0;
+    }
+    if (eq(cmd, "new")) return cmdNew(c);
+    if (eq(cmd, "init")) return cmdInit(c);
+    if (eq(cmd, "build")) return cmdBuild(c);
+    if (eq(cmd, "check")) return cmdCheck(c);
+    if (eq(cmd, "run")) return cmdRun(c);
+    if (eq(cmd, "clean")) return cmdClean(c);
+    if (eq(cmd, "doctor")) return cmdDoctor(c);
+    if (eq(cmd, "metadata")) return cmdMetadata(c);
+    if (eq(cmd, "add")) return cmdAdd(c);
+    return fail("未知命令", cmd, 2);
+}

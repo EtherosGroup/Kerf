@@ -1,0 +1,387 @@
+/*
+ * kerf.plan —— 构建单元、命令行与指纹
+ *
+ * 单位是 bin 目标：一个目标 = 一个编译单元 = 本包该目标的源文件 + 全部依赖包源文件
+ * v0.1 是整包源码合并（mortisec --elf 单单元直出 ELF，不是链接器）
+ * 指纹输入：工具链标识与二进制哈希、标准库树哈希、target / profile / 码生选项、
+ * 源文件内容哈希（按路径排序）、编译器参数
+ * 指纹一致且产物存在时跳过编译
+ */
+
+package kerf;
+
+namespace plan;
+
+import kerf.text::*;
+import kerf.fsutil::*;
+import kerf.manifest::*;
+import kerf.graph::*;
+import kerf.cli::*;
+import kerf.jdoc::*;
+import mortise.lang.system::*;
+import mortise.lang.process::*;
+import mortise.io.fs::*;
+
+public class Unit {
+    public char[] name;
+    public char[] outPath;
+    public char[] fpPath;
+    public char[] sources;
+    public char[] argv;
+    public char[] cmdline;
+    public char[] fingerprint;
+    public char[] outLog;
+    public char[] errLog;
+    public char[] reason;
+    public bool dirty;
+    public s32 pid;
+    public bool started;
+    public bool done;
+    public s32 result;
+    public s32 status;
+    public s64 startedAt;
+
+    public Unit() {
+        this.name = "";
+        this.outPath = "";
+        this.fpPath = "";
+        this.sources = "";
+        this.argv = "";
+        this.cmdline = "";
+        this.fingerprint = "";
+        this.outLog = "";
+        this.errLog = "";
+        this.reason = "";
+        this.dirty = true;
+        this.pid = 0;
+        this.started = false;
+        this.done = false;
+        this.result = 0;
+        this.status = 0;
+        this.startedAt = 0;
+    }
+}
+
+public class Plan {
+    public Unit[] units;
+    public usize count;
+    public char[] root;
+    public char[] mortisec;
+    public char[] stdlib;
+    public char[] buildDir;
+    public char[] logDir;
+    public char[] target;
+    public char[] profile;
+    public char[] toolchainText;
+    public char[] toolchainHash;
+    public char[] stdlibHash;
+    public bool opt;
+    public bool gc;
+    public bool debug;
+    public bool boundsCheck;
+    public bool warnings;
+    public bool json;
+    public bool verbose;
+    public bool quiet;
+    public s32 timeoutMs;
+    public char[] error;
+    public bool ok;
+
+    public Plan() {
+        usize cap = 4;
+        this.units = new Unit[cap];
+        this.count = 0;
+        this.root = ".";
+        this.mortisec = "";
+        this.stdlib = "";
+        this.buildDir = "";
+        this.logDir = "";
+        this.target = "host";
+        this.profile = "dev";
+        this.toolchainText = "";
+        this.toolchainHash = "";
+        this.stdlibHash = "";
+        this.opt = true;
+        this.gc = true;
+        this.debug = false;
+        this.boundsCheck = false;
+        this.warnings = false;
+        this.json = false;
+        this.verbose = false;
+        this.quiet = false;
+        this.timeoutMs = 900000;
+        this.error = "";
+        this.ok = true;
+    }
+}
+
+/* ---- 工具链定位 ---- */
+
+public char[] resolveMortisec(char[] root) {
+    char[] buf = heapChars(4096);
+    s32 n = getenv("KERF_MORTISEC", buf);
+    if (n > 0) {
+        char[] p = slice(buf, 0, (usize)n);
+        if (isFile(p)) return normalize(p);
+    }
+    char[] found = findExe("mortisec");
+    if (found != null) return normalize(found);
+    char[] cand = join(root, "../mortise/compiler/build/mortisec");
+    if (isFile(cand)) return normalize(cand);
+    return null;
+}
+
+public char[] resolveStdlib(char[] root, char[] mortisec) {
+    char[] buf = heapChars(4096);
+    s32 n = getenv("KERF_STDLIB", buf);
+    if (n > 0) {
+        char[] p = slice(buf, 0, (usize)n);
+        if (isDir(p)) return normalize(p);
+    }
+    if (mortisec != null && len(mortisec) > 0) {
+        char[] repo = dirOf(dirOf(dirOf(mortisec)));
+        char[] cand = join(repo, "stdlib/mortise");
+        if (isDir(cand)) return normalize(cand);
+    }
+    char[] cand2 = join(root, "../mortise/stdlib/mortise");
+    if (isDir(cand2)) return normalize(cand2);
+    return null;
+}
+
+/* ---- 命令行 ---- */
+
+/* mortisec 参数块（'\0' 分隔，不含程序名） */
+public char[] buildArgv(Plan& p, Unit& u) {
+    Text t = new Text(1024);
+    t.add("--elf");
+    t.add("\0--stdlib\0");
+    t.add(p.stdlib);
+    if (!eq(p.target, "host")) {
+        t.add("\0--target\0");
+        t.add(p.target);
+    }
+    if (p.boundsCheck) t.add("\0--bounds-check");
+    if (p.warnings) t.add("\0--warnings");
+    if (p.debug) t.add("\0--debug");
+    if (!p.gc) t.add("\0--no-gc");
+    if (!p.opt) t.add("\0--no-opt");
+    t.add("\0-o\0");
+    t.add(u.outPath);
+    usize n = blobCount(u.sources);
+    usize i = 0;
+    while (i < n) {
+        t.add("\0");
+        t.add(blobAt(u.sources, i));
+        i = i + 1;
+    }
+    return t.value();
+}
+
+/* 语义检查参数块（--check --diagnostics-json） */
+public char[] checkArgv(Plan& p, char[] sources) {
+    Text t = new Text(1024);
+    t.add("--check");
+    t.add("\0--diagnostics-json");
+    t.add("\0--stdlib\0");
+    t.add(p.stdlib);
+    if (!eq(p.target, "host")) {
+        t.add("\0--target\0");
+        t.add(p.target);
+    }
+    if (p.boundsCheck) t.add("\0--bounds-check");
+    usize n = blobCount(sources);
+    usize i = 0;
+    while (i < n) {
+        t.add("\0");
+        t.add(blobAt(sources, i));
+        i = i + 1;
+    }
+    return t.value();
+}
+
+/* 人类可读的命令行（--verbose 显示） */
+public char[] renderCmdline(Plan& p, char[] argv) {
+    Text t = new Text(512);
+    t.add(p.mortisec);
+    usize n = blobCount(argv);
+    usize i = 0;
+    while (i < n) {
+        t.ch(' ');
+        t.add(blobAt(argv, i));
+        i = i + 1;
+    }
+    return t.value();
+}
+
+/* ---- 指纹 ---- */
+
+public char[] unitFingerprint(Plan& p, Unit& u) {
+    Text t = new Text(4096);
+    t.add("kerf-fp/1\n");
+    t.add(p.toolchainText);
+    t.add("\n--\n");
+    t.add(p.toolchainHash);
+    t.add("\n");
+    t.add(p.stdlibHash);
+    t.add("\n");
+    t.add(p.target);
+    t.add("\n");
+    t.add(p.profile);
+    t.add("\n");
+    t.add(p.opt ? "opt=1" : "opt=0");
+    t.add("\n");
+    t.add(p.gc ? "gc=1" : "gc=0");
+    t.add("\n");
+    t.add(p.debug ? "debug=1" : "debug=0");
+    t.add("\n");
+    t.add(p.boundsCheck ? "bc=1" : "bc=0");
+    t.add("\n");
+    t.add(p.warnings ? "warn=1" : "warn=0");
+    t.add("\n");
+    char[] sorted = sortBlob(u.sources);
+    usize n = blobCount(sorted);
+    usize i = 0;
+    while (i < n) {
+        char[] f = blobAt(sorted, i);
+        char[] h = hashFile(f);
+        t.add(f);
+        t.ch('\n');
+        if (h == null) t.add("missing"); else t.add(h);
+        t.ch('\n');
+        i = i + 1;
+    }
+    return hashText(t.value());
+}
+
+private bool fingerprintMatches(Unit& u) {
+    char[] txt = readText(u.fpPath);
+    if (txt == null) {
+        u.reason = "首次构建";
+        return false;
+    }
+    Doc d = new Doc(txt);
+    if (!d.ok()) {
+        u.reason = "指纹文件损坏";
+        return false;
+    }
+    s32 r = d.root();
+    s32 fp = d.child(r, "fingerprint");
+    char[] got = (fp >= 0) ? d.str(fp) : null;
+    if (got == null || !eq(got, u.fingerprint)) {
+        u.reason = "指纹不匹配";
+        return false;
+    }
+    s32 out = d.child(r, "output");
+    char[] op = (out >= 0) ? d.str(out) : null;
+    if (op == null || !isFile(op)) {
+        u.reason = "产物缺失";
+        return false;
+    }
+    u.reason = "";
+    return true;
+}
+
+public s32 saveFingerprint(Plan& p, Unit& u) {
+    Text t = new Text(1024);
+    t.add("{\"format\":\"kerf-unit/1\",");
+    t.add("\"unit\":");
+    jsonString(t, u.name);
+    t.add(",\"fingerprint\":");
+    jsonString(t, u.fingerprint);
+    t.add(",\"output\":");
+    jsonString(t, u.outPath);
+    t.add(",\"target\":");
+    jsonString(t, p.target);
+    t.add(",\"profile\":");
+    jsonString(t, p.profile);
+    t.add(",\"sources\":[");
+    usize n = blobCount(u.sources);
+    usize i = 0;
+    while (i < n) {
+        if (i > 0) t.ch(',');
+        jsonString(t, blobAt(u.sources, i));
+        i = i + 1;
+    }
+    t.add("]}\n");
+    return writeText(u.fpPath, t.value());
+}
+
+/* ---- 计划生成 ---- */
+
+private void fillPlan(Plan& p, Manifest& root, Graph& g, Cli& c) {
+    p.root = root.root;
+    p.target = len(c.target) > 0 ? c.target : root.buildTarget;
+    p.profile = len(c.profile) > 0 ? c.profile : "dev";
+    p.opt = root.opt;
+    p.gc = root.gc;
+    p.debug = root.debug;
+    p.boundsCheck = root.boundsCheck;
+    p.warnings = root.warnings;
+    if (eq(p.profile, "release")) {
+        p.opt = true;
+        p.debug = false;
+        p.boundsCheck = false;
+    }
+    p.json = c.json;
+    p.verbose = c.verbose;
+    p.quiet = c.quiet;
+    p.mortisec = resolveMortisec(root.root);
+    if (p.mortisec == null) {
+        p.ok = false;
+        p.error = "找不到 mortisec（KERF_MORTISEC / PATH / ../mortise/compiler/build）";
+        return;
+    }
+    p.stdlib = resolveStdlib(root.root, p.mortisec);
+    if (p.stdlib == null) {
+        p.ok = false;
+        p.error = "找不到标准库目录（KERF_STDLIB / ../mortise/stdlib/mortise）";
+        return;
+    }
+    p.buildDir = join(root.root, concat("build/kerf/", concat(p.profile, concat("/", p.target))));
+    p.logDir = join(root.root, "build/kerf/log");
+    mkdirAll(p.buildDir);
+    mkdirAll(p.logDir);
+    char[] tmpDir = join(root.root, "build/kerf/tmp");
+    mkdirAll(tmpDir);
+    char[] verPath = join(tmpDir, "toolchain.txt");
+    char[] verErr = join(tmpDir, "toolchain.err");
+    s32[1] st = new s32[1];
+    runCaptured(p.mortisec, "--version", p.root, 60000, verPath, verErr, st);
+    char[] ver = readText(verPath);
+    p.toolchainText = ver == null ? "" : copyOf(ver);
+    p.toolchainHash = hashFile(p.mortisec);
+    p.stdlibHash = hashDir(p.stdlib);
+    if (p.stdlibHash == null) {
+        p.ok = false;
+        p.error = copyOf(concat("标准库目录不可读：", p.stdlib));
+        return;
+    }
+    usize n = root.binCount;
+    usize made = 0;
+    usize k = 0;
+    while (k < n && made < 8) {
+        char[] nm = blobAt(root.binNames, k);
+        char[] outPath = join(p.buildDir, nm);
+        p.units[made] = new Unit();
+        Unit& u = p.units[made];
+        u.name = copyOf(nm);
+        u.outPath = copyOf(outPath);
+        u.fpPath = copyOf(concat(outPath, ".json"));
+        u.sources = copyOf(blobJoin(binSources(root, k), g.depSources));
+        u.outLog = copyOf(join(p.logDir, concat(nm, ".out")));
+        u.errLog = copyOf(join(p.logDir, concat(nm, ".err")));
+        u.argv = copyOf(buildArgv(p, u));
+        u.cmdline = copyOf(renderCmdline(p, u.argv));
+        u.fingerprint = copyOf(unitFingerprint(p, u));
+        u.dirty = !fingerprintMatches(u);
+        made = made + 1;
+        k = k + 1;
+    }
+    p.count = made;
+}
+
+public Plan make(Manifest& root, Graph& g, Cli& c) {
+    Plan p = new Plan();
+    fillPlan(p, root, g, c);
+    return p;
+}

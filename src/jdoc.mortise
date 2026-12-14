@@ -1,0 +1,128 @@
+/*
+ * kerf.json —— jsondom 的薄封装
+ *
+ * 只包 kerf 用到的取值路径；节点下标即句柄，越界统一返回 -1 或默认值
+ * 节点类型：0 null / 1 bool / 2 number / 3 string / 4 array / 5 object
+ */
+
+package kerf;
+
+namespace jdoc;
+
+import mortise.data.jsondom::*;
+
+public class Doc {
+    self JsonDoc d;
+    self bool good;
+
+    public Doc(char[] text) {
+        this.d = jsonParse(text);
+        this.good = this.d != null && this.d.ok();
+    }
+
+    public bool ok() { return this.good; }
+
+    public s32 root() {
+        if (!this.good) return -1;
+        return this.d.root();
+    }
+
+    public u8 kind(s32 node) {
+        if (!this.good) return 255;
+        return this.d.kindOf(node);
+    }
+
+    public bool isObject(s32 node) { return this.kind(node) == 5; }
+    public bool isArray(s32 node) { return this.kind(node) == 4; }
+    public bool isString(s32 node) { return this.kind(node) == 3; }
+    public bool isNumber(s32 node) { return this.kind(node) == 2; }
+    public bool isBool(s32 node) { return this.kind(node) == 1; }
+
+    /* 对象按键取子节点；没有返回 -1 */
+    public s32 child(s32 node, char[] key) {
+        if (!this.good) return -1;
+        return this.d.child(node, key);
+    }
+
+    /* 数组下标；越界返回 -1 */
+    public s32 at(s32 node, usize index) {
+        if (!this.good) return -1;
+        return this.d.childAt(node, index);
+    }
+
+    public usize count(s32 node) {
+        if (!this.good) return 0;
+        return this.d.countOf(node);
+    }
+
+    /* 字符串值；类型不符返回 null */
+    public char[] str(s32 node) {
+        if (!this.good) return null;
+        return this.d.stringOf(node);
+    }
+
+    public s64 i64(s32 node, s64 def) {
+        if (!this.good) return def;
+        return this.d.intOf(node, def);
+    }
+
+    public s32 integer(s32 node, s32 def) {
+        if (!this.good) return def;
+        s64 v = this.d.intOf(node, (s64)def);
+        return (s32)v;
+    }
+
+    public bool boolean(s32 node, bool def) {
+        if (!this.good) return def;
+        return this.d.boolOf(node, def);
+    }
+
+    /* 对象成员的键；非对象成员返回 null */
+    public char[] key(s32 node) {
+        if (!this.good) return null;
+        return this.d.keyOf(node);
+    }
+
+    /* 标量原文（字符串不含引号） */
+    public char[] raw(s32 node) {
+        if (!this.good) return null;
+        return this.d.rawOf(node);
+    }
+
+    /* 第一个子节点；没有返回 -1 */
+    public s32 firstChild(s32 node) {
+        if (!this.good || node < 0 || (usize)node >= this.ncount()) return -1;
+        return this.d.firstChild[node];
+    }
+
+    /* 下一个兄弟；没有返回 -1 */
+    public s32 nextSibling(s32 node) {
+        if (!this.good || node < 0 || (usize)node >= this.ncount()) return -1;
+        return this.d.nextSibling[node];
+    }
+
+    /* 节点总数 */
+    public usize ncount() {
+        if (!this.good) return 0;
+        return this.d.count;
+    }
+
+    /* 第 index 个子节点（对象与数组通用）；越界返回 -1 */
+    public s32 memberAt(s32 node, usize index) {
+        s32 c = this.firstChild(node);
+        usize i = 0;
+        while (c >= 0) {
+            if (i == index) return c;
+            c = this.nextSibling(c);
+            i = i + 1;
+        }
+        return -1;
+    }
+
+    /* 第 index 个成员在对象里的键（数组元素返回 null） */
+    public char[] keyAt(s32 node, usize index) {
+        s32 c = this.memberAt(node, index);
+        if (c < 0) return null;
+        return this.key(c);
+    }
+}

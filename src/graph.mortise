@@ -1,0 +1,261 @@
+/*
+ * kerf.graph —— 依赖图与 import 检查
+ *
+ * 递归加载 path 依赖清单；依赖环、包名冲突、依赖含 bin 目标都是依赖解析错误（退出码 3）
+ * v0.1 的依赖只有 path 形式；依赖源文件随单元一起编译（整包源码合并）
+ * import 检查是过渡手段：mortise.* 视为标准库提供，其余前缀必须命中本包或某个依赖包名
+ */
+
+package kerf;
+
+namespace graph;
+
+import kerf.text::*;
+import kerf.fsutil::*;
+import kerf.manifest::*;
+
+public class Graph {
+    public Manifest[] deps;
+    public usize count;
+    public char[] depSources;
+    public char[] names;
+    public char[] error;
+    public bool ok;
+
+    public Graph() {
+        usize cap = 64;
+        this.deps = new Manifest[cap];
+        this.count = 0;
+        this.depSources = "";
+        this.names = "";
+        this.error = "";
+        this.ok = true;
+    }
+}
+
+class LoadState {
+    public Text names;      /* 条目形式 name|清单路径 */
+    public Text sources;
+    public Text stack;
+    public Text visited;
+    public bool ok;
+    public char[] error;
+
+    public LoadState() {
+        this.names = new Text(256);
+        this.sources = new Text(1024);
+        this.stack = new Text(256);
+        this.visited = new Text(256);
+        this.ok = true;
+        this.error = "";
+    }
+
+    public void addName(char[] item) {
+        if (this.names.length() > 0) this.names.ch('\0');
+        this.names.add(item);
+    }
+
+    public void addSource(char[] item) {
+        usize n = len(item);
+        if (n == 0) return;
+        if (this.sources.length() > 0) this.sources.ch('\0');
+        this.sources.add(item);
+    }
+
+    public void pushStack(char[] item) {
+        if (this.stack.length() > 0) this.stack.ch('\0');
+        this.stack.add(item);
+    }
+
+    public void popStack() {
+        char[] v = this.stack.value();
+        usize n = len(v);
+        usize i = n;
+        while (i > 0) {
+            i = i - 1;
+            if (v[i] == '\0') {
+                this.stack.truncate(i);
+                return;
+            }
+        }
+        this.stack.truncate(0);
+    }
+
+    public void addVisited(char[] item) {
+        if (this.visited.length() > 0) this.visited.ch('\0');
+        this.visited.add(item);
+    }
+
+    public bool hasVisited(char[] item) {
+        return blobHas(this.visited.value(), item);
+    }
+
+    public bool hasStack(char[] item) {
+        return blobHas(this.stack.value(), item);
+    }
+}
+
+private bool blobHas(char[] blob, char[] item) {
+    usize n = blobCount(blob);
+    usize i = 0;
+    while (i < n) {
+        if (eq(blobAt(blob, i), item)) return true;
+        i = i + 1;
+    }
+    return false;
+}
+
+private void failLoad(LoadState& ld, char[] msg) {
+    if (ld.ok) {
+        ld.ok = false;
+        ld.error = copyOf(msg);
+    }
+}
+
+/* 同名包是否已从别的路径加载 */
+private bool nameConflict(LoadState& ld, char[] name, char[] path) {
+    char[] all = ld.names.value();
+    usize n = blobCount(all);
+    usize i = 0;
+    while (i < n) {
+        char[] e = blobAt(all, i);
+        s32 cut = find(e, "|");
+        char[] en = cut < 0 ? e : slice(e, 0, (usize)cut);
+        char[] ep = cut < 0 ? "" : slice(e, (usize)cut + 1, len(e));
+        if (eq(en, name)) {
+            if (eq(ep, path)) return false;
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+private void visitDeps(Manifest& m, Graph& g, LoadState& ld, s32 depth) {
+    if (!ld.ok) return;
+    if (depth > 16) {
+        failLoad(ld, "依赖层次过深");
+        return;
+    }
+    usize n = m.depCount;
+    usize i = 0;
+    while (i < n && ld.ok) {
+        char[] name = blobAt(m.depNames, i);
+        char[] dir = blobAt(m.depPaths, i);
+        char[] mf = join(dir, "kerf.json");
+        if (ld.hasStack(mf)) {
+            failLoad(ld, concat("依赖环：", mf));
+        } else if (!ld.hasVisited(mf)) {
+            if (g.count >= 64) {
+                failLoad(ld, "依赖数量超过上限");
+            } else {
+                g.deps[g.count] = new Manifest();
+                loadInto(mf, &g.deps[g.count]);
+                Manifest& d = g.deps[g.count];
+                if (!d.ok) {
+                    failLoad(ld, concat3("依赖清单错误：", name, concat("：", d.error)));
+                } else if (!eq(d.name, name)) {
+                    failLoad(ld, concat3("依赖名不匹配：", name, concat(" ≠ ", d.name)));
+                } else if (d.binCount > 0) {
+                    failLoad(ld, concat("依赖包含 bin 目标：", name));
+                } else if (nameConflict(ld, name, mf)) {
+                    failLoad(ld, concat("包名冲突：", name));
+                } else {
+                    ld.addName(concat(concat(name, "|"), mf));
+                    ld.addVisited(mf);
+                    ld.addSource(d.libSrc);
+                    ld.pushStack(mf);
+                    visitDeps(d, g, ld, depth + 1);
+                    ld.popStack();
+                    g.count = g.count + 1;
+                }
+            }
+        }
+        i = i + 1;
+    }
+}
+
+public Graph loadGraph(Manifest& root) {
+    Graph g = new Graph();
+    LoadState ld = new LoadState();
+    ld.pushStack(root.path);
+    visitDeps(root, g, ld, 0);
+    g.ok = ld.ok;
+    g.error = copyOf(ld.error);
+    g.names = copyOf(ld.names.value());
+    g.depSources = copyOf(ld.sources.value());
+    return g;
+}
+
+/* ---- import 扫描 ---- */
+
+public char[] imports(char[] sources) {
+    Text out = new Text(256);
+    usize total = blobCount(sources);
+    usize f = 0;
+    while (f < total) {
+        char[] path = blobAt(sources, f);
+        char[] txt = readText(path);
+        if (txt != null) {
+            usize len0 = len(txt);
+            usize i = 0;
+            while (i < len0) {
+                usize st = i;
+                while (st < len0 && (txt[st] == ' ' || txt[st] == '\t')) st = st + 1;
+                usize e = st;
+                while (e < len0 && txt[e] != '\n') e = e + 1;
+                char[] line = slice(txt, st, e);
+                if (startsWith(line, "import ")) {
+                    s32 cut = find(line, ";");
+                    char[] body = slice(line, 7, cut < 0 ? len(line) : (usize)cut);
+                    s32 sep = find(body, "::");
+                    if (sep >= 0) body = slice(body, 0, (usize)sep);
+                    usize be = len(body);
+                    while (be > 0) {
+                        char c = body[be - 1];
+                        if (c == ' ' || c == '\t' || c == '\r') be = be - 1;
+                        else break;
+                    }
+                    body = slice(body, 0, be);
+                    if (len(body) > 0) {
+                        if (out.length() > 0) out.ch('\0');
+                        out.add(body);
+                    }
+                }
+                i = e + 1;
+            }
+        }
+        f = f + 1;
+    }
+    return out.value();
+}
+
+/* 前缀是否命中包名（name 或 name. 开头） */
+private bool underPackage(char[] importPath, char[] pkg) {
+    if (eq(importPath, pkg)) return true;
+    if (startsWith(importPath, pkg) && len(importPath) > len(pkg) && importPath[len(pkg)] == '.') return true;
+    return false;
+}
+
+/* 返回未声明的 import 路径块 */
+public char[] missingImports(Manifest& root, Graph& g, char[] importPaths) {
+    Text out = new Text(256);
+    usize n = blobCount(importPaths);
+    usize i = 0;
+    while (i < n) {
+        char[] p = blobAt(importPaths, i);
+        bool known = startsWith(p, "mortise.");
+        if (!known) known = underPackage(p, root.name);
+        usize k = 0;
+        while (!known && k < g.count) {
+            if (underPackage(p, g.deps[k].name)) known = true;
+            k = k + 1;
+        }
+        if (!known) {
+            if (out.length() > 0) out.ch('\0');
+            out.add(p);
+        }
+        i = i + 1;
+    }
+    return out.value();
+}

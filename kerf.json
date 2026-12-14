@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "package": {
+    "name": "kerf",
+    "version": "0.1.0",
+    "edition": "2026",
+    "license": "Apache-2.0"
+  },
+  "build": {
+    "target": "host",
+    "opt": true,
+    "gc": false,
+    "debug": false,
+    "boundsCheck": false,
+    "warnings": true
+  },
+  "targets": {
+    "bin": [
+      {
+        "name": "kerf",
+        "sources": [
+          "src/main.mortise",
+          "src/cli.mortise",
+          "src/text.mortise",
+          "src/fsutil.mortise",
+          "src/jdoc.mortise",
+          "src/manifest.mortise",
+          "src/graph.mortise",
+          "src/plan.mortise",
+          "src/exec.mortise",
+          "src/diag.mortise"
+        ]
+      }
+    ]
+  },
+  "dependencies": {}
+}

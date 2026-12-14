@@ -1,0 +1,205 @@
+/*
+ * kerf.fsutil —— 文件读取、目录遍历、哈希与可执行文件查找
+ *
+ * 遍历按路径字节序，顺序稳定 ⇒ 哈希与输出可复现
+ * 哈希一律 SHA-256 小写十六进制 64 字符
+ */
+
+package kerf;
+
+namespace fsutil;
+
+import kerf.text::*;
+import mortise.io.fs::*;
+import mortise.security.hash::*;
+
+/* 整文件读入；打不开返回 null */
+public char[] readText(char[] path) {
+    return readFile(path);
+}
+
+/* 写整文件，父目录按需创建；成功 0，失败 -1 */
+public s32 writeText(char[] path, char[] data) {
+    char[] d = dirOf(path);
+    if (len(d) > 0 && !eq(d, ".")) {
+        if (!isDir(d)) {
+            if (mkdirAll(d) != 0) return -1;
+        }
+    }
+    if (writeFile(path, data) < 0) return -1;
+    return 0;
+}
+
+/* 追加写；父目录按需创建 */
+public s32 appendText(char[] path, char[] data) {
+    char[] d = dirOf(path);
+    if (len(d) > 0 && !eq(d, ".") && !isDir(d)) {
+        if (mkdirAll(d) != 0) return -1;
+    }
+    if (appendFile(path, data) < 0) return -1;
+    return 0;
+}
+
+/* 清空文件（不存在则创建） */
+public s32 truncateFile(char[] path) {
+    return writeText(path, "");
+}
+
+/* 递归收集普通文件（'\0' 分隔，按路径字节序）；目录不存在返回空串 */
+public char[] walkAll(char[] root) {
+    Text out = new Text(4096);
+    walkInto(root, out, 0);
+    return out.value();
+}
+
+private void walkInto(char[] dir, Text& out, s32 depth) {
+    if (depth > 64) return;
+    char[] names = heapChars(65536);
+    s32 n = listDirSorted(dir, names, 16384);
+    if (n < 0) return;
+    usize cap = len(names);
+    usize idx = 0;
+    s32 k = 0;
+    while (k < n) {
+        usize st = idx;
+        while (idx < cap && names[idx] != '\0') idx = idx + 1;
+        char[] name = slice(names, st, idx);
+        if (idx < cap) idx = idx + 1;
+        if (len(name) > 0) {
+            char[] full = join(dir, name);
+            Stat s = lstat(full);
+            if (s != null) {
+                if (s.isDir) walkInto(full, out, depth + 1);
+                else {
+                    out.add(full);
+                    out.ch('\0');
+                }
+            }
+        }
+        k = k + 1;
+    }
+}
+
+/* 项的起始偏移；越界返回 -1 */
+public s32 blobOffset(char[] blob, usize index) {
+    usize n = len(blob);
+    usize i = 0;
+    usize k = 0;
+    while (i <= n) {
+        if (i == n) return -1;
+        if (blob[i] == '\0') {
+            if (k == index) return (s32)i + 1;
+            k = k + 1;
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+/* 文件内容的 SHA-256；打不开返回 null */
+public char[] hashFile(char[] path) {
+    char[] data = readFile(path);
+    if (data == null) return null;
+    char[] out = heapChars(64);
+    if (sha256(data, out) != 64) return null;
+    return out;
+}
+
+/* 文本的 SHA-256 */
+public char[] hashText(char[] data) {
+    char[] out = heapChars(64);
+    if (sha256(data, out) != 64) return null;
+    return out;
+}
+
+/* 一组文件的联合哈希：每项并入「相对路径 + 内容哈希」
+ * files 是 '\0' 分隔的绝对路径；打不开的文件跳过 */
+public char[] hashFiles(char[] files) {
+    Text t = new Text(4096);
+    usize n = blobCount(files);
+    usize i = 0;
+    while (i < n) {
+        char[] f = blobAt(files, i);
+        char[] h = hashFile(f);
+        if (h != null) {
+            t.add(baseOf(f));
+            t.ch('\0');
+            t.add(h);
+            t.ch('\0');
+        }
+        i = i + 1;
+    }
+    return hashText(t.value());
+}
+
+/* 目录树哈希（含空目录）；目录不存在返回 null */
+public char[] hashDir(char[] dir) {
+    if (!isDir(dir)) return null;
+    char[] files = walkAll(dir);
+    return hashFiles(files);
+}
+
+/* PATH 查找可执行文件；找不到返回 null */
+public char[] findExe(char[] name) {
+    if (len(name) == 0) return null;
+    if (find(name, "/") >= 0) {
+        if (isFile(name)) return name;
+        return null;
+    }
+    char* p = sys::getenv("PATH");
+    if (p == null) return null;
+    s32 n = 0;
+    while (p[n] != '\0') n = n + 1;
+    s32 i = 0;
+    s32 st = 0;
+    while (i <= n) {
+        if (i == n || p[i] == ':') {
+            char[] dir;
+            if (i == st) {
+                dir = ".";
+            } else {
+                dir = new char[i - st];
+                s32 k = 0;
+                while (k < i - st) { dir[k] = p[st + k]; k = k + 1; }
+            }
+            char[] cand = join(dir, name);
+            if (exists(cand) && !isDir(cand)) return cand;
+            st = i + 1;
+        }
+        i = i + 1;
+    }
+    return null;
+}
+
+/* 删除目录树；不存在视为成功 */
+public s32 removeTree(char[] path) {
+    if (!exists(path)) return 0;
+    return removeAll(path);
+}
+
+/* 处理器个数：数 /proc/cpuinfo 的 processor 行，读不到给 4 */
+public s32 cpuCount() {
+    char[] txt = readText("/proc/cpuinfo");
+    if (txt == null) return 4;
+    usize n = len(txt);
+    usize i = 0;
+    s32 count = 0;
+    while (i < n) {
+        if (matchAt(txt, i, "processor")) count = count + 1;
+        while (i < n && txt[i] != '\n') i = i + 1;
+        if (i < n) i = i + 1;
+    }
+    if (count < 1) return 4;
+    return count;
+}
+
+/* 目录可写自检：建临时文件再删 */
+public bool ensureWritableDir(char[] dir) {
+    if (!isDir(dir)) {
+        if (mkdirAll(dir) != 0) return false;
+    }
+    char[] probe = join(dir, ".kerf-write-probe");
+    if (writeFile(probe, "") < 0) return false;
+    remove(probe);
+    return true;
+}

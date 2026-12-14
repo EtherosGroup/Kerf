@@ -1,0 +1,450 @@
+/*
+ * kerf.manifest —— kerf.json 加载与校验
+ *
+ * 默认值集中在这一层：构建选项缺省 target=host / opt=true / gc=true / debug=false /
+ * boundsCheck=false / warnings=false
+ * 校验：schema 必须是 1；未知字段报错；bin 目标必须有 main，lib 目标不得有 main；
+ * 依赖只接受 path 形式（版本依赖属于 v0.3）
+ * 源文件与依赖路径一律相对清单所在目录解析并归一化为绝对路径
+ */
+
+package kerf;
+
+namespace manifest;
+
+import kerf.text::*;
+import kerf.fsutil::*;
+import kerf.jdoc::*;
+import mortise.io.stdio;
+
+public class Manifest {
+    public char[] path;      /* 清单绝对路径 */
+    public char[] root;      /* 包根目录 */
+    public char[] name;
+    public char[] version;
+    public char[] edition;
+    public char[] license;
+    public char[] buildTarget;
+    public bool opt;
+    public bool gc;
+    public bool debug;
+    public bool boundsCheck;
+    public bool warnings;
+    public char[] binNames;
+    public usize[] binSrcStart;
+    public usize[] binSrcEnd;
+    public char[] binSrc;
+    public usize binCount;
+    public char[] libNames;
+    public usize[] libSrcStart;
+    public usize[] libSrcEnd;
+    public char[] libSrc;
+    public usize libCount;
+    public char[] depNames;
+    public char[] depPaths;
+    public usize depCount;
+    public bool ok;
+    public char[] error;
+
+    public Manifest() {
+        this.path = "";
+        this.root = ".";
+        this.name = "";
+        this.version = "0.0.0";
+        this.edition = "2026";
+        this.license = "";
+        this.buildTarget = "host";
+        this.opt = true;
+        this.gc = true;
+        this.debug = false;
+        this.boundsCheck = false;
+        this.warnings = false;
+        usize zero = 0;
+        usize cap = 8;
+        this.binNames = "";
+        this.binSrcStart = new usize[cap];
+        this.binSrcEnd = new usize[cap];
+        this.binSrc = "";
+        this.binCount = zero;
+        this.libNames = "";
+        this.libSrcStart = new usize[cap];
+        this.libSrcEnd = new usize[cap];
+        this.libSrc = "";
+        this.libCount = zero;
+        this.depNames = "";
+        this.depPaths = "";
+        this.depCount = zero;
+        this.ok = true;
+        this.error = "";
+    }
+}
+
+private void fail(Manifest& m, char[] msg) {
+    if (m.ok) {
+        m.ok = false;
+        m.error = copyOf(msg);
+    }
+}
+
+private void failAt(Manifest& m, char[] file, char[] msg) {
+    if (m.ok) {
+        m.ok = false;
+        m.error = copyOf(concat3(msg, "：", file));
+    }
+}
+
+/* allowed 是 '\0' 分隔的字段名表 */
+private bool keysAllowed(Doc& doc, s32 node, char[] allowed, Manifest& m, char[] where) {
+    usize n = doc.count(node);
+    usize i = 0;
+    while (i < n) {
+        char[] k = doc.keyAt(node, i);
+        if (k != null && len(k) > 0) {
+            if (blobIndexOf(allowed, k) < 0) {
+                fail(m, concat3("未知字段：", where, concat(".", k)));
+                return false;
+            }
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+private s32 blobIndexOf(char[] blob, char[] item) {
+    usize n = blobCount(blob);
+    usize i = 0;
+    while (i < n) {
+        if (eq(blobAt(blob, i), item)) return (s32)i;
+        i = i + 1;
+    }
+    return -1;
+}
+
+/* ---- 子对象解析 ---- */
+
+private void parsePackage(Doc& doc, s32 r, Manifest& m) {
+    s32 pkg = doc.child(r, "package");
+    if (pkg < 0) { fail(m, "缺少字段：package"); return; }
+    if (!doc.isObject(pkg)) { fail(m, "字段 package 不是对象"); return; }
+    if (!keysAllowed(doc, pkg, "name\0version\0edition\0license", m, "package")) return;
+    s32 nm = doc.child(pkg, "name");
+    if (nm < 0) { fail(m, "缺少字段：package.name"); return; }
+    m.name = copyOf(doc.str(nm));
+    if (m.name == null || len(m.name) == 0) { fail(m, "package.name 不能为空"); return; }
+    s32 ver = doc.child(pkg, "version");
+    if (ver >= 0 && doc.str(ver) != null) m.version = copyOf(doc.str(ver));
+    s32 ed = doc.child(pkg, "edition");
+    if (ed >= 0 && doc.str(ed) != null) m.edition = copyOf(doc.str(ed));
+    s32 lic = doc.child(pkg, "license");
+    if (lic >= 0 && doc.str(lic) != null) m.license = copyOf(doc.str(lic));
+}
+
+private void parseBuild(Doc& doc, s32 r, Manifest& m) {
+    s32 b = doc.child(r, "build");
+    if (b < 0) return;
+    if (!doc.isObject(b)) { fail(m, "字段 build 不是对象"); return; }
+    if (!keysAllowed(doc, b, "target\0opt\0gc\0debug\0boundsCheck\0warnings", m, "build")) return;
+    s32 t = doc.child(b, "target");
+    if (t >= 0 && doc.str(t) != null) {
+        char[] tv = doc.str(t);
+        if (!eq(tv, "host") && !eq(tv, "tenon")) {
+            fail(m, concat("不支持的 target：", tv));
+            return;
+        }
+        m.buildTarget = copyOf(tv);
+    }
+    m.opt = doc.boolean(doc.child(b, "opt"), m.opt);
+    m.gc = doc.boolean(doc.child(b, "gc"), m.gc);
+    m.debug = doc.boolean(doc.child(b, "debug"), m.debug);
+    m.boundsCheck = doc.boolean(doc.child(b, "boundsCheck"), m.boundsCheck);
+    m.warnings = doc.boolean(doc.child(b, "warnings"), m.warnings);
+}
+
+/* 解析一组目标，直接写进清单字段（不经临时对象转移所有权） */
+private void parseTargetsInto(Doc& doc, s32 arr, char[] kindName, Manifest& m, bool isBin) {
+    usize n = doc.count(arr);
+    if (n > 64) { fail(m, concat("目标过多：", kindName)); return; }
+    if (isBin) {
+        m.binSrcStart = new usize[n + 1];
+        m.binSrcEnd = new usize[n + 1];
+    } else {
+        m.libSrcStart = new usize[n + 1];
+        m.libSrcEnd = new usize[n + 1];
+    }
+    Text names = new Text(64);
+    Text srcs = new Text(256);
+    usize i = 0;
+    while (i < n) {
+        s32 t = doc.at(arr, i);
+        if (!doc.isObject(t)) { fail(m, concat("目标不是对象：", kindName)); return; }
+        if (!keysAllowed(doc, t, "name\0sources", m, kindName)) return;
+        s32 nm = doc.child(t, "name");
+        char[] name = (nm >= 0) ? doc.str(nm) : null;
+        if (name == null || len(name) == 0) { fail(m, concat("目标缺少 name：", kindName)); return; }
+        if (names.length() > 0) names.ch('\0');
+        names.add(name);
+        s32 src = doc.child(t, "sources");
+        if (src < 0 || !doc.isArray(src)) { fail(m, concat("目标缺少 sources：", name)); return; }
+        if (isBin) m.binSrcStart[i] = srcs.length(); else m.libSrcStart[i] = srcs.length();
+        usize ns = doc.count(src);
+        usize k = 0;
+        while (k < ns) {
+            s32 s2 = doc.at(src, k);
+            char[] raw = (s2 >= 0) ? doc.str(s2) : null;
+            if (raw == null || len(raw) == 0) { fail(m, concat("源文件名为空：", name)); return; }
+            char[] abs = normalize(join(m.root, raw));
+            if (srcs.length() > 0) srcs.ch('\0');
+            srcs.add(abs);
+            k = k + 1;
+        }
+        if (isBin) m.binSrcEnd[i] = srcs.length(); else m.libSrcEnd[i] = srcs.length();
+        i = i + 1;
+    }
+    if (isBin) {
+        m.binCount = n;
+        m.binNames = copyOf(names.value());
+        m.binSrc = copyOf(srcs.value());
+    } else {
+        m.libCount = n;
+        m.libNames = copyOf(names.value());
+        m.libSrc = copyOf(srcs.value());
+    }
+}
+
+private void parseTargetsRoot(Doc& doc, s32 r, Manifest& m) {
+    s32 targets = doc.child(r, "targets");
+    if (targets < 0) { fail(m, "缺少字段：targets"); return; }
+    if (!doc.isObject(targets)) { fail(m, "字段 targets 不是对象"); return; }
+    if (!keysAllowed(doc, targets, "bin\0lib", m, "targets")) return;
+    s32 bin = doc.child(targets, "bin");
+    if (bin >= 0) {
+        if (!doc.isArray(bin)) { fail(m, "targets.bin 不是数组"); return; }
+        parseTargetsInto(doc, bin, "bin", m, true);
+        if (!m.ok) return;
+    }
+    s32 lib = doc.child(targets, "lib");
+    if (lib >= 0) {
+        if (!doc.isArray(lib)) { fail(m, "targets.lib 不是数组"); return; }
+        parseTargetsInto(doc, lib, "lib", m, false);
+        if (!m.ok) return;
+    }
+}
+
+private void parseDependencies(Doc& doc, s32 r, Manifest& m) {
+    s32 deps = doc.child(r, "dependencies");
+    if (deps < 0) return;
+    if (!doc.isObject(deps)) { fail(m, "字段 dependencies 不是对象"); return; }
+    usize n = doc.count(deps);
+    Text names = new Text(64);
+    Text paths = new Text(256);
+    usize i = 0;
+    while (i < n) {
+        char[] name = doc.keyAt(deps, i);
+        s32 d = doc.memberAt(deps, i);
+        if (name == null || len(name) == 0) { fail(m, "依赖名为空"); return; }
+        if (!doc.isObject(d)) { fail(m, concat("依赖不是对象：", name)); return; }
+        if (!keysAllowed(doc, d, "path", m, "dependencies")) return;
+        s32 pn = doc.child(d, "path");
+        char[] pv = (pn >= 0) ? doc.str(pn) : null;
+        if (pv == null || len(pv) == 0) { fail(m, concat("依赖缺少 path：", name)); return; }
+        char[] abs = normalize(join(m.root, pv));
+        if (names.length() > 0) names.ch('\0');
+        names.add(name);
+        if (paths.length() > 0) paths.ch('\0');
+        paths.add(abs);
+        i = i + 1;
+    }
+    m.depCount = n;
+    m.depNames = copyOf(names.value());
+    m.depPaths = copyOf(paths.value());
+}
+
+/* 源文件存在性 + main 约束 */
+private void validateTargets(Manifest& m) {
+    usize i = 0;
+    while (i < m.binCount) {
+        char[] name = blobAt(m.binNames, i);
+        char[] srcs = slice(m.binSrc, m.binSrcStart[i], m.binSrcEnd[i]);
+        if (blobCount(srcs) == 0) { fail(m, concat("目标缺少 sources：", name)); return; }
+        bool hasMain = false;
+        usize k = 0;
+        usize ns = blobCount(srcs);
+        while (k < ns) {
+            char[] f = blobAt(srcs, k);
+            char[] t = readText(f);
+            if (t == null) { failAt(m, f, "源文件缺失"); return; }
+            if (find(t, "main(") >= 0) hasMain = true;
+            k = k + 1;
+        }
+        if (!hasMain) { fail(m, concat("bin 目标缺少 main：", name)); return; }
+        i = i + 1;
+    }
+    i = 0;
+    while (i < m.libCount) {
+        char[] name = blobAt(m.libNames, i);
+        char[] srcs = slice(m.libSrc, m.libSrcStart[i], m.libSrcEnd[i]);
+        if (blobCount(srcs) == 0) { fail(m, concat("目标缺少 sources：", name)); return; }
+        usize k = 0;
+        usize ns = blobCount(srcs);
+        while (k < ns) {
+            char[] f = blobAt(srcs, k);
+            char[] t = readText(f);
+            if (t == null) { failAt(m, f, "源文件缺失"); return; }
+            if (find(t, "main(") >= 0) { fail(m, concat("lib 目标包含 main：", name)); return; }
+            k = k + 1;
+        }
+        i = i + 1;
+    }
+    if (m.binCount == 0 && m.libCount == 0) fail(m, "没有任何目标（targets.bin 与 targets.lib 均为空）");
+}
+
+public void loadInto(char[] pathIn, Manifest& m) {
+    m.path = copyOf(normalize(pathIn));
+    m.root = copyOf(dirOf(m.path));
+    char[] txt = readText(m.path);
+    if (txt == null) {
+        failAt(m, m.path, "无法读取清单");
+        return;
+    }
+    Doc doc = new Doc(txt);
+    if (!doc.ok()) {
+        failAt(m, m.path, "清单 JSON 非法");
+        return;
+    }
+    s32 r = doc.root();
+    if (!doc.isObject(r)) {
+        failAt(m, m.path, "清单根节点不是对象");
+        return;
+    }
+    if (!keysAllowed(doc, r, "schema\0package\0build\0targets\0dependencies", m, "清单")) return;
+    s32 schemaNode = doc.child(r, "schema");
+    if (schemaNode < 0) { fail(m, "缺少字段：schema"); return; }
+    s32 schema = doc.integer(schemaNode, 0);
+    if (schema != 1) { fail(m, concat("清单 schema 不支持：", numStr((s64)schema))); return; }
+    parsePackage(doc, r, m);
+    if (!m.ok) return;
+    parseBuild(doc, r, m);
+    if (!m.ok) return;
+    parseTargetsRoot(doc, r, m);
+    if (!m.ok) return;
+    parseDependencies(doc, r, m);
+    if (!m.ok) return;
+    validateTargets(m);
+}
+
+public Manifest load(char[] pathIn) {
+    Manifest m = new Manifest();
+    loadInto(pathIn, m);
+    return m;
+}
+
+/* 第 idx 个 bin 目标的源文件块 */
+public char[] binSources(Manifest& m, usize idx) {
+    return slice(m.binSrc, m.binSrcStart[idx], m.binSrcEnd[idx]);
+}
+
+public char[] libSources(Manifest& m, usize idx) {
+    return slice(m.libSrc, m.libSrcStart[idx], m.libSrcEnd[idx]);
+}
+
+/* 包内全部源文件（bin + lib），用于依赖分析 */
+public char[] allSources(Manifest& m) {
+    char[] all = concat(m.binSrc, m.libSrc);
+    return all;
+}
+
+/* 生成默认清单文本 */
+public char[] defaultManifest(char[] name) {
+    Text t = new Text(1024);
+    t.add("{\n");
+    t.add("  \"schema\": 1,\n");
+    t.add("  \"package\": {\n");
+    t.add("    \"name\": ");
+    jsonString(t, name);
+    t.add(",\n");
+    t.add("    \"version\": \"0.1.0\",\n");
+    t.add("    \"edition\": \"2026\",\n");
+    t.add("    \"license\": \"Apache-2.0\"\n");
+    t.add("  },\n");
+    t.add("  \"build\": {\n");
+    t.add("    \"target\": \"host\",\n");
+    t.add("    \"opt\": true,\n");
+    t.add("    \"gc\": true,\n");
+    t.add("    \"debug\": false,\n");
+    t.add("    \"boundsCheck\": false,\n");
+    t.add("    \"warnings\": true\n");
+    t.add("  },\n");
+    t.add("  \"targets\": {\n");
+    t.add("    \"bin\": [\n");
+    t.add("      { \"name\": ");
+    jsonString(t, name);
+    t.add(", \"sources\": [\"src/main.mortise\"] }\n");
+    t.add("    ]\n");
+    t.add("  },\n");
+    t.add("  \"dependencies\": {}\n");
+    t.add("}\n");
+    return t.value();
+}
+
+/* 往清单文本里加一条 path 依赖；失败返回 null
+ * 已有 dependencies 对象时插到对象首项之前，缺少时在根对象末尾补一段 */
+public char[] addDepJson(char[] text, char[] name, char[] path) {
+    Text entry = new Text(256);
+    entry.add("    ");
+    jsonString(entry, name);
+    entry.add(": { \"path\": ");
+    jsonString(entry, path);
+    entry.add(" }");
+    s32 k = find(text, "\"dependencies\"");
+    usize n = len(text);
+    if (k < 0) {
+        s32 last = lastIndexOfChar(text, '}');
+        if (last < 0) return null;
+        Text t = new Text(n + 256);
+        t.add(slice(text, 0, (usize)last));
+        t.add(",\n  \"dependencies\": {\n");
+        t.add(entry.value());
+        t.add("\n  }\n");
+        t.add(slice(text, (usize)last, n));
+        return t.value();
+    }
+    usize i = (usize)k + len("\"dependencies\"");
+    while (i < n && text[i] != '{') {
+        if (text[i] == '}') return null;
+        i = i + 1;
+    }
+    if (i >= n) return null;
+    bool empty = true;
+    usize j = i + 1;
+    while (j < n) {
+        char c = text[j];
+        if (c == '}') break;
+        if (c != ' ' && c != '\n' && c != '\t' && c != '\r') { empty = false; break; }
+        j = j + 1;
+    }
+    Text t = new Text(n + 256);
+    t.add(slice(text, 0, i + 1));
+    t.add("\n");
+    t.add(entry.value());
+    if (!empty) t.ch(',');
+    t.add("\n  ");
+    t.add(slice(text, i + 1, n));
+    return t.value();
+}
+
+/* 默认入口源文件 */
+public char[] defaultMainSource(char[] name) {
+    Text t = new Text(512);
+    t.add("package ");
+    t.add(name);
+    t.add(";\n\n");
+    t.add("namespace main;\n\n");
+    t.add("import mortise.io.stdio::*;\n\n");
+    t.add("s32 main(char** args) {\n");
+    t.add("    println(\"hello from ");
+    t.add(name);
+    t.add("\");\n");
+    t.add("    return 0;\n");
+    t.add("}\n");
+    return t.value();
+}

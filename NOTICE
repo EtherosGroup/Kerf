@@ -1,0 +1,24 @@
+Kerf
+https://github.com/EtherosGroup/Kerf
+
+Copyright 2026 Kerf contributors
+
+本仓库包含 Kerf 构建驱动（Mortise 语言的构建工具）：
+- src/：构建驱动源码（清单、依赖图、指纹、调度、锁文件、测试）
+- tests/：端到端回归
+- design/logo/：标志、字标与社交预览
+
+许可：Apache License 2.0，全文见 LICENSE。分发本项目的修改版本时，请遵守
+Apache License 2.0 第 4 条：随分发附带本 NOTICE 的内容，并保留 LICENSE 与源码中的
+版权、专利、商标与归属声明。
+
+第三方组件与依赖：
+- 运行依赖 Mortise 工具链（mortisec 与标准库）；工具链另行分发，遵循 Apache License 2.0。
+  发行包内随附的 mortisec 与标准库来自 https://github.com/EtherosGroup/Mortise，
+  本仓库不分发其源码。
+- 构建依赖宿主 C 编译器与 GNU 工具链；不随本仓库分发。
+- 标志字标的字形轮廓取自 URW base35 的 P052（Palatino 克隆，AGPL-3.0 with Font
+  exception）。仅作为网页与文档中的标志使用；标志 SVG 内已转曲，不含字体文件。
+- 开发与测试脚本使用 Python 3 标准库与 cairosvg（仅用于重新生成位图，不随产物分发）。
+
+商标：本项目的名称、标志属于本项目；其它名称与商标属于其各自权利人。

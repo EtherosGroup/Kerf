@@ -1,0 +1,159 @@
+/*
+ * kerf.exec —— 编译任务调度
+ *
+ * 任务池按计划顺序启动，-j 控制并发；每个任务的 stdout/stderr 写 build/kerf/log/<单元>.out|.err
+ * 失败时按计划顺序回放日志；成功只打印一行进度
+ * 构建目录锁是 build/kerf/lock，内容是持有者 pid；持有者已退出时视为陈旧锁
+ */
+
+package kerf;
+
+namespace exec;
+
+import kerf.text::*;
+import kerf.fsutil::*;
+import kerf.plan::*;
+import mortise.lang.system::*;
+import mortise.lang.process::*;
+import mortise.io.fs::*;
+import mortise.io.stdio::*;
+
+/* 加锁；成功返回空串，占用返回说明 */
+public char[] lockBuild(char[] root) {
+    char[] dir = join(root, "build/kerf");
+    mkdirAll(dir);
+    char[] lockPath = join(dir, "lock");
+    char[] txt = readText(lockPath);
+    if (txt != null) {
+        s64 pid = 0;
+        usize n = len(txt);
+        usize i = 0;
+        bool digits = false;
+        while (i < n) {
+            char c = txt[i];
+            if (c < '0' || c > '9') break;
+            pid = pid * 10 + (s64)(c - '0');
+            digits = true;
+            i = i + 1;
+        }
+        if (digits && pid > 0 && pid != (s64)getpid()) {
+            if (kill((s32)pid, 0) == 0) return concat("构建目录被占用：pid ", numStr(pid));
+        }
+    }
+    writeText(lockPath, concat(numStr((s64)getpid()), "\n"));
+    return "";
+}
+
+public void unlockBuild(char[] root) {
+    remove(join(root, "build/kerf/lock"));
+}
+
+/* 跑完计划；返回失败单元数 */
+public s32 runPlan(Plan& p, s32 jobs) {
+    if (jobs < 1) jobs = 1;
+    usize total = p.count;
+    usize done = 0;
+    usize next = 0;
+    s32 running = 0;
+    s32 failed = 0;
+    s32[1] st = new s32[1];
+    while (done < total) {
+        while (next < total && running < jobs) {
+            usize i = next;
+            next = next + 1;
+            if (!p.units[i].dirty) {
+                done = done + 1;
+                continue;
+            }
+            if (!p.quiet) {
+                Text line = new Text(256);
+                line.add("编译 ");
+                line.add(p.units[i].name);
+                if (p.verbose) {
+                    line.add("  ");
+                    line.add(p.units[i].cmdline);
+                }
+                println(line.value());
+                sys::flush();
+            }
+            s32 ofd = openWrite(p.units[i].outLog);
+            s32 efd = openWrite(p.units[i].errLog);
+            if (ofd < 0 || efd < 0) {
+                if (ofd >= 0) close(ofd);
+                if (efd >= 0) close(efd);
+                p.units[i].done = true;
+                p.units[i].result = -1;
+                failed = failed + 1;
+                done = done + 1;
+                continue;
+            }
+            s32 pid = spawn(p.mortisec, p.units[i].argv, p.root, ofd, efd);
+            close(ofd);
+            close(efd);
+            if (pid <= 0) {
+                p.units[i].done = true;
+                p.units[i].result = pid;
+                failed = failed + 1;
+                done = done + 1;
+                continue;
+            }
+            p.units[i].pid = pid;
+            p.units[i].started = true;
+            p.units[i].startedAt = nowMonoMs();
+            running = running + 1;
+        }
+        if (running > 0) {
+            usize k = 0;
+            while (k < total) {
+                if (p.units[k].started && !p.units[k].done) {
+                    s32 pr = poll(p.units[k].pid, st);
+                    if (pr == 1) {
+                        p.units[k].done = true;
+                        p.units[k].status = st[0];
+                        running = running - 1;
+                        done = done + 1;
+                        if (exited(st[0]) && exitCode(st[0]) == 0) {
+                            p.units[k].result = 0;
+                        } else {
+                            p.units[k].result = 1;
+                            failed = failed + 1;
+                        }
+                    } else if (pr < 0) {
+                        p.units[k].done = true;
+                        p.units[k].result = pr;
+                        running = running - 1;
+                        done = done + 1;
+                        failed = failed + 1;
+                    } else if (nowMonoMs() - p.units[k].startedAt > (s64)p.timeoutMs) {
+                        killGroup(p.units[k].pid, 9);
+                    }
+                }
+                k = k + 1;
+            }
+            if (running > 0) sys::sleepMs(2);
+        }
+    }
+    return failed;
+}
+
+/* 失败单元的错误输出回放 */
+public void reportFailures(Plan& p) {
+    usize i = 0;
+    while (i < p.count) {
+        if (p.units[i].result != 0) {
+            print("错误：编译失败：");
+            println(p.units[i].name);
+            char[] err = readText(p.units[i].errLog);
+            if (err != null && len(err) > 0) {
+                print(err);
+                if (len(err) > 0 && err[len(err) - 1] != '\n') newline();
+            }
+            char[] out = readText(p.units[i].outLog);
+            if (out != null && len(out) > 0) {
+                print(out);
+                if (len(out) > 0 && out[len(out) - 1] != '\n') newline();
+            }
+        }
+        i = i + 1;
+    }
+}

@@ -1,0 +1,527 @@
+/*
+ * kerf.text —— 字符串与路径工具
+ *
+ * 全部是 char[] 字节串操作；路径按 Unix 规则处理，不解析符号链接
+ * 返回 char[] 的函数一律返回新建堆数组，所有权交给调用方
+ */
+
+package kerf;
+
+namespace text;
+
+import mortise.lang.process::*;
+import mortise.lang.system::*;
+
+/* ---- 基础 ---- */
+
+public usize len(char[] s) {
+    usize n = 0;
+    foreach (char c in s) { n = n + 1; }
+    return n;
+}
+
+public bool eq(char[] a, char[] b) {
+    usize n = len(a);
+    if (n != len(b)) return false;
+    usize i = 0;
+    while (i < n) {
+        if (a[i] != b[i]) return false;
+        i = i + 1;
+    }
+    return true;
+}
+
+public s32 cmp(char[] a, char[] b) {
+    usize i = 0;
+    usize na = len(a);
+    usize nb = len(b);
+    while (i < na && i < nb) {
+        char ca = a[i];
+        char cb = b[i];
+        if (ca != cb) return ca < cb ? -1 : 1;
+        i = i + 1;
+    }
+    if (na == nb) return 0;
+    return na < nb ? -1 : 1;
+}
+
+public bool startsWith(char[] s, char[] p) {
+    usize np = len(p);
+    if (len(s) < np) return false;
+    usize i = 0;
+    while (i < np) {
+        if (s[i] != p[i]) return false;
+        i = i + 1;
+    }
+    return true;
+}
+
+public bool endsWith(char[] s, char[] p) {
+    usize ns = len(s);
+    usize np = len(p);
+    if (ns < np) return false;
+    usize i = 0;
+    while (i < np) {
+        if (s[ns - np + i] != p[i]) return false;
+        i = i + 1;
+    }
+    return true;
+}
+
+/* 子串下标；没有返回 -1 */
+public s32 find(char[] s, char[] sub) {
+    usize ns = len(s);
+    usize np = len(sub);
+    if (np == 0) return 0;
+    if (ns < np) return -1;
+    usize i = 0;
+    while (i + np <= ns) {
+        usize k = 0;
+        bool hit = true;
+        while (k < np) {
+            if (s[i + k] != sub[k]) { hit = false; break; }
+            k = k + 1;
+        }
+        if (hit) return (s32)i;
+        i = i + 1;
+    }
+    return -1;
+}
+
+/* 字符最后一次出现的下标；没有返回 -1 */
+public s32 lastIndexOfChar(char[] s, char c) {
+    usize n = len(s);
+    usize i = n;
+    while (i > 0) {
+        i = i - 1;
+        if (s[i] == c) return (s32)i;
+    }
+    return -1;
+}
+
+/* 区间 [from, to)；越界按边界截断 */
+public char[] slice(char[] s, usize from, usize to) {
+    usize n = len(s);
+    if (from > n) from = n;
+    if (to > n) to = n;
+    if (to < from) to = from;
+    char[] out = new char[to - from];
+    usize i = from;
+    while (i < to) {
+        out[i - from] = s[i];
+        i = i + 1;
+    }
+    return out;
+}
+
+public char[] concat(char[] a, char[] b) {
+    usize na = len(a);
+    usize nb = len(b);
+    char[] out = new char[na + nb];
+    usize i = 0;
+    while (i < na) { out[i] = a[i]; i = i + 1; }
+    i = 0;
+    while (i < nb) { out[na + i] = b[i]; i = i + 1; }
+    return out;
+}
+
+public char[] concat3(char[] a, char[] b, char[] c) {
+    char[] ab = concat(a, b);
+    return concat(ab, c);
+}
+
+/* 单字符追加副本 */
+public char[] withChar(char[] a, char c) {
+    usize n = len(a);
+    char[] out = new char[n + 1];
+    usize i = 0;
+    while (i < n) { out[i] = a[i]; i = i + 1; }
+    out[n] = c;
+    return out;
+}
+
+/* ---- 路径 ---- */
+
+public bool isAbs(char[] p) {
+    usize n = len(p);
+    return n > 0 && p[0] == '/';
+}
+
+/* 去掉重复分隔符与末尾 '/',；'.' 与 '..' 在 normalize 里处理 */
+public char[] clean(char[] p) {
+    usize n = len(p);
+    Text t = new Text(64);
+    usize i = 0;
+    while (i < n) {
+        char c = p[i];
+        if (c == '/') {
+            if (t.length() == 0 || t.last() != '/') t.ch('/');
+        } else {
+            t.ch(c);
+        }
+        i = i + 1;
+    }
+    char[] r = t.value();
+    usize m = len(r);
+    if (m > 1 && r[m - 1] == '/') return slice(r, 0, m - 1);
+    if (m == 0) return ".";
+    return r;
+}
+
+/* 拼接目录与相对路径；路径已是绝对路径时原样返回 */
+public char[] join(char[] dir, char[] rel) {
+    if (isAbs(rel)) return clean(rel);
+    if (len(dir) == 0) return clean(rel);
+    char[] d = dir;
+    usize n = len(d);
+    if (d[n - 1] == '/') return clean(concat(d, rel));
+    return clean(concat(concat(d, "/"), rel));
+}
+
+/* 目录部分；没有分隔符时返回 "." */
+public char[] dirOf(char[] p) {
+    usize n = len(p);
+    s32 cut = -1;
+    usize i = 0;
+    while (i < n) {
+        if (p[i] == '/') cut = (s32)i;
+        i = i + 1;
+    }
+    if (cut < 0) return ".";
+    if (cut == 0) return "/";
+    return slice(p, 0, (usize)cut);
+}
+
+/* 文件部分 */
+public char[] baseOf(char[] p) {
+    usize n = len(p);
+    s32 cut = -1;
+    usize i = 0;
+    while (i < n) {
+        if (p[i] == '/') cut = (s32)i;
+        i = i + 1;
+    }
+    if (cut < 0) return p;
+    return slice(p, (usize)(cut + 1), n);
+}
+
+/* 去扩展名（仅最后一个 '.' 之后的部分，且不含 '/' ） */
+public char[] stem(char[] p) {
+    usize n = len(p);
+    s32 dot = -1;
+    usize i = 0;
+    while (i < n) {
+        if (p[i] == '/') dot = -1;
+        if (p[i] == '.') dot = (s32)i;
+        i = i + 1;
+    }
+    if (dot < 0) return p;
+    return slice(p, 0, (usize)dot);
+}
+
+/* 绝对化并按 '.' / '..' 归约（不访问文件系统） */
+public char[] normalize(char[] p) {
+    char[] abs = p;
+    if (!isAbs(p)) {
+        char[] cw = heapChars(4096);
+        s32 n = process::getcwd(cw);
+        if (n > 0) abs = join(slice(cw, 0, (usize)n), p);
+    }
+    char[] c = clean(abs);
+    usize n = len(c);
+    Text out = new Text(n + 8);
+    /* 段栈：每段在 out 中的起点，'..' 回退到上一个起点 */
+    usize[] segStart = new usize[n + 2];
+    usize depth = 0;
+    usize i = 0;
+    usize segBegin = 0;
+    bool started = false;
+    while (i <= n) {
+        bool edge = i == n || c[i] == '/';
+        if (edge) {
+            if (started) {
+                usize segLen = i - segBegin;
+                char[] seg = slice(c, segBegin, i);
+                bool dot = segLen == 1 && c[segBegin] == '.';
+                bool dotdot = segLen == 2 && c[segBegin] == '.' && c[segBegin + 1] == '.';
+                if (dot) {
+                    /* '.' 段丢弃 */
+                } else if (dotdot) {
+                    if (depth > 0) {
+                        depth = depth - 1;
+                        out.truncate(segStart[depth]);
+                    }
+                } else {
+                    segStart[depth] = out.length();
+                    depth = depth + 1;
+                    out.ch('/');
+                    out.add(seg);
+                }
+            }
+            started = i < n;
+            segBegin = i + 1;
+        }
+        i = i + 1;
+    }
+    char[] r = out.value();
+    if (len(r) == 0) return "/";
+    return r;
+}
+
+/* 字节串副本（借用字段传给按值形参前先复制） */
+public char[] copyOf(char[] s) {
+    usize n = len(s);
+    char[] out = new char[n];
+    usize i = 0;
+    while (i < n) { out[i] = s[i]; i = i + 1; }
+    return out;
+}
+
+/* 堆字符数组：常量长度直接写 new char[N] 会得到定长栈数组 */
+public char[] heapChars(usize n) {
+    return new char[n];
+}
+
+/* 十进制文本 */
+public char[] numStr(s64 v) {
+    Text t = new Text(24);
+    t.num(v);
+    return t.value();
+}
+
+public char[] numStrU(usize v) {
+    Text t = new Text(24);
+    t.uint((u64)v);
+    return t.value();
+}
+
+/* s[i..] 是否以 p 开头（下界安全的原地比较） */
+public bool matchAt(char[] s, usize i, char[] p) {
+    usize np = len(p);
+    if (i + np > len(s)) return false;
+    usize k = 0;
+    while (k < np) {
+        if (s[i + k] != p[k]) return false;
+        k = k + 1;
+    }
+    return true;
+}
+
+/* '\0' 分隔块的项数 */
+public usize blobCount(char[] blob) {
+    usize n = len(blob);
+    if (n == 0) return 0;
+    usize k = 0;
+    usize i = 0;
+    while (i < n) {
+        if (blob[i] == '\0') k = k + 1;
+        i = i + 1;
+    }
+    if (blob[n - 1] != '\0') k = k + 1;
+    return k;
+}
+
+/* 第 i 项；越界返回空串 */
+public char[] blobAt(char[] blob, usize index) {
+    usize n = len(blob);
+    usize i = 0;
+    usize st = 0;
+    usize k = 0;
+    while (i <= n) {
+        if (i == n) break;
+        if (blob[i] == '\0') {
+            if (k == index) return slice(blob, st, i);
+            k = k + 1;
+            st = i + 1;
+        }
+        i = i + 1;
+    }
+    if (k == index) return slice(blob, st, n);
+    return "";
+}
+
+/* 两段 '\0' 分隔清单拼接（中间补分隔符） */
+public char[] blobJoin(char[] a, char[] b) {
+    if (len(a) == 0) return copyOf(b);
+    if (len(b) == 0) return copyOf(a);
+    usize na = len(a);
+    char[] out = new char[na + 1 + len(b)];
+    usize i = 0;
+    while (i < na) { out[i] = a[i]; i = i + 1; }
+    out[na] = '\0';
+    i = 0;
+    usize nb = len(b);
+    while (i < nb) { out[na + 1 + i] = b[i]; i = i + 1; }
+    return out;
+}
+
+/* 按字节序排序的 '\0' 分隔清单 */
+public char[] sortBlob(char[] blob) {
+    usize n = blobCount(blob);
+    if (n == 0) return "";
+    usize[] off = new usize[n];
+    usize i = 0;
+    usize pos = 0;
+    usize len0 = len(blob);
+    while (i < n) {
+        off[i] = pos;
+        while (pos < len0 && blob[pos] != '\0') pos = pos + 1;
+        pos = pos + 1;
+        i = i + 1;
+    }
+    /* 插入排序：项数很小 */
+    usize k = 1;
+    while (k < n) {
+        usize key = off[k];
+        usize b = k;
+        while (b > 0) {
+            usize prev = off[b - 1];
+            if (cmp(slice(blob, prev, endOf(blob, prev)), slice(blob, key, endOf(blob, key))) <= 0) break;
+            off[b] = prev;
+            b = b - 1;
+        }
+        off[b] = key;
+        k = k + 1;
+    }
+    Text t = new Text(len0 + 8);
+    usize q = 0;
+    while (q < n) {
+        if (q > 0) t.ch('\0');
+        usize st = off[q];
+        t.add(slice(blob, st, endOf(blob, st)));
+        q = q + 1;
+    }
+    return t.value();
+}
+
+private usize endOf(char[] blob, usize start) {
+    usize n = len(blob);
+    usize i = start;
+    while (i < n && blob[i] != '\0') i = i + 1;
+    return i;
+}
+
+/* JSON 字符串字面量写入（含引号，转义 \" \\ 与控制字符） */
+public void jsonString(Text& t, char[] s) {
+    t.ch('"');
+    usize n = len(s);
+    usize i = 0;
+    while (i < n) {
+        char c = s[i];
+        if (c == '"') { t.add("\\\""); }
+        else if (c == '\\') { t.add("\\\\"); }
+        else if (c == '\n') { t.add("\\n"); }
+        else if (c == '\t') { t.add("\\t"); }
+        else if (c == '\r') { t.add("\\r"); }
+        else { t.ch(c); }
+        i = i + 1;
+    }
+    t.ch('"');
+}
+
+/* ---- 可增长字符串 ---- */
+
+public class Text {
+    self char[] buf;
+    self usize count;
+    self usize cap;
+
+    public Text() {
+        usize eight = 8;
+        this.cap = eight;
+        this.buf = new char[this.cap];
+        this.count = 0;
+    }
+
+    public Text(usize initialCap) {
+        usize c = initialCap;
+        if (c < 8) c = 8;
+        this.cap = c;
+        this.buf = new char[c];
+        this.count = 0;
+    }
+
+    public usize length() { return this.count; }
+
+    /* 末字符；空串返回 '\0' */
+    public char last() {
+        if (this.count == 0) return '\0';
+        return this.buf[this.count - 1];
+    }
+
+    public void clear() { this.count = 0; }
+
+    /* 截断到 n 个字符 */
+    public void truncate(usize n) {
+        if (n < this.count) this.count = n;
+    }
+
+    private void ensure(usize extra) {
+        usize need = this.count + extra;
+        if (need <= this.cap) return;
+        usize ncap = this.cap * 2;
+        if (ncap < need) ncap = need;
+        char[] nb = new char[ncap];
+        usize i = 0;
+        while (i < this.count) { nb[i] = this.buf[i]; i = i + 1; }
+        this.buf = nb;
+        this.cap = ncap;
+    }
+
+    public void ch(char c) {
+        this.ensure(1);
+        this.buf[this.count] = c;
+        this.count = this.count + 1;
+    }
+
+    public void add(char[] s) {
+        usize n = len(s);
+        this.ensure(n);
+        usize i = 0;
+        while (i < n) {
+            this.buf[this.count + i] = s[i];
+            i = i + 1;
+        }
+        this.count = this.count + n;
+    }
+
+    public void num(s64 v) {
+        if (v < 0) { this.ch('-'); v = 0 - v; }
+        this.uint((u64)v);
+    }
+
+    public void uint(u64 v) {
+        if (v == 0) { this.ch('0'); return; }
+        char[24] tmp = new char[24];
+        s32 n = 0;
+        while (v > 0) {
+            tmp[n] = (char)(48 + (s32)(v % 10));
+            v = v / 10;
+            n = n + 1;
+        }
+        s32 i = n - 1;
+        while (i >= 0) {
+            this.ch(tmp[i]);
+            i = i - 1;
+        }
+    }
+
+    public void hex(u64 v, s32 digits) {
+        s32 i = digits - 1;
+        while (i >= 0) {
+            s32 nib = (s32)((v >> (i * 4)) & 15);
+            this.ch(nib < 10 ? (char)(48 + nib) : (char)(97 + nib - 10));
+            i = i - 1;
+        }
+    }
+
+    public void nl() { this.ch('\n'); }
+
+    /* 返回副本（堆数组，所有权交调用方） */
+    public char[] value() {
+        char[] out = new char[this.count];
+        usize i = 0;
+        while (i < this.count) { out[i] = this.buf[i]; i = i + 1; }
+        return out;
+    }
+}
