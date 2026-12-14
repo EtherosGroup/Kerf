@@ -31,7 +31,9 @@
           "src/plan.mortise",
           "src/exec.mortise",
           "src/diag.mortise",
-          "src/tcase.mortise"
+          "src/tcase.mortise",
+          "src/gitdep.mortise",
+          "src/vendor.mortise"
         ]
       }
     ]

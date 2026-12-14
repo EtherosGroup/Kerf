@@ -1,8 +1,9 @@
 /*
  * kerf.graph —— 依赖图与 import 检查
  *
- * 递归加载 path 依赖清单；依赖环、包名冲突、依赖含 bin 目标都是依赖解析错误（退出码 3）
- * v0.1 的依赖只有 path 形式；依赖源文件随单元一起编译（整包源码合并）
+ * 递归加载依赖清单；依赖环、包名冲突、依赖含 bin 目标都是依赖解析错误（退出码 3）
+ * path 依赖直接取清单里的目录；git 依赖先取用到 <本包根>/build/kerf/git/ 下再加载
+ * 依赖源文件随单元一起编译（整包源码合并）
  * import 检查是过渡手段：mortise.* 视为标准库提供，其余前缀必须命中本包或某个依赖包名
  */
 
@@ -13,13 +14,15 @@ namespace graph;
 import kerf.text::*;
 import kerf.fsutil::*;
 import kerf.manifest::*;
+import kerf.gitdep::*;
 
 public class Graph {
     public Manifest[] deps;
     public usize count;
     public char[] depSources;
     public char[] names;
-    public char[] error;
+    public char[] what;      /* 错误名词短语 */
+    public char[] error;     /* 错误值 */
     public bool ok;
 
     public Graph() {
@@ -34,6 +37,7 @@ public class Graph {
         this.count = 0;
         this.depSources = "";
         this.names = "";
+        this.what = "依赖";
         this.error = "";
         this.ok = true;
     }
@@ -45,6 +49,7 @@ class LoadState {
     public Text stack;
     public Text visited;
     public bool ok;
+    public char[] what;
     public char[] error;
 
     public LoadState() {
@@ -53,6 +58,7 @@ class LoadState {
         this.stack = new Text(256);
         this.visited = new Text(256);
         this.ok = true;
+        this.what = "依赖";
         this.error = "";
     }
 
@@ -114,8 +120,57 @@ private bool blobHas(char[] blob, char[] item) {
 private void failLoad(LoadState& ld, char[] msg) {
     if (ld.ok) {
         ld.ok = false;
+        ld.what = "依赖";
         ld.error = copyOf(msg);
     }
+}
+
+/* 依赖取用失败：错误文案为 错误：依赖取用失败：<名称>：<git 输出首行> */
+private void failFetch(LoadState& ld, char[] detail) {
+    if (ld.ok) {
+        ld.ok = false;
+        ld.what = "依赖取用失败";
+        ld.error = copyOf(detail);
+    }
+}
+
+/* 单个依赖的源码目录：git 依赖取用，path 依赖沿用清单里的绝对路径 */
+private char[] resolveOne(char[] pkgRoot, char[] name, char[] spec, char[] dir, LoadState& ld) {
+    char[] out = copyOf(dir);
+    if (depIsGit(spec)) {
+        s32 rc = take(pkgRoot, name, depUrl(spec), depRefKind(spec), depRefValue(spec));
+        if (rc == 0) {
+            char[] got = readText(join(pkgRoot, concat("build/kerf/tmp/git-", concat(name, ".dir"))));
+            if (got != null) out = got;
+        } else {
+            char[] detail = readText(join(pkgRoot, concat("build/kerf/tmp/git-", concat(name, ".fail"))));
+            char[] msg = copyOf("");
+            if (detail != null) msg = detail;
+            failFetch(ld, concat3(name, "：", msg));
+        }
+    }
+    return out;
+}
+
+/* 把每个依赖解析成目录写进 dirs：git 依赖取用，path 依赖沿用清单里的绝对路径
+ * 清单字段不在此改动；字段先 copyOf 到局部，再交给 char[] 形参 */
+private bool resolveInto(Manifest& m, LoadState& ld, Text& dirs) {
+    char[] pkgRoot = copyOf(m.root);
+    char[] names = copyOf(m.depNames);
+    char[] paths = copyOf(m.depPaths);
+    char[] specs = copyOf(m.depSpecs);
+    usize depCount = m.depCount;
+    usize i = 0;
+    while (i < depCount && ld.ok) {
+        char[] name = blobAt(names, i);
+        char[] dir = resolveOne(pkgRoot, name, blobAt(specs, i), blobAt(paths, i), ld);
+        if (ld.ok) {
+            if (dirs.length() > 0) dirs.ch('\0');
+            dirs.add(dir);
+        }
+        i = i + 1;
+    }
+    return ld.ok;
 }
 
 /* 同名包是否已从别的路径加载 */
@@ -143,11 +198,14 @@ private void visitDeps(Manifest& m, Graph& g, LoadState& ld, s32 depth) {
         failLoad(ld, "依赖层次过深");
         return;
     }
+    Text dirs = new Text(256);
+    if (!resolveInto(m, ld, dirs)) return;
+    char[] dirBlob = dirs.value();
     usize n = m.depCount;
     usize i = 0;
     while (i < n && ld.ok) {
         char[] name = blobAt(m.depNames, i);
-        char[] dir = blobAt(m.depPaths, i);
+        char[] dir = blobAt(dirBlob, i);
         char[] mf = join(dir, "kerf.json");
         if (ld.hasStack(mf)) {
             failLoad(ld, concat("依赖环：", mf));
@@ -187,6 +245,7 @@ public void fillGraph(Manifest& root, Graph& out) {
     ld.pushStack(root.path);
     visitDeps(root, out, ld, 0);
     out.ok = ld.ok;
+    out.what = copyOf(ld.what);
     out.error = copyOf(ld.error);
     out.names = copyOf(ld.names.value());
     out.depSources = copyOf(ld.sources.value());

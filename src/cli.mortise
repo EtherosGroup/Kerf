@@ -186,6 +186,7 @@ public char[] usage() {
     t.add("  clean                 删除 build/kerf\n");
     t.add("  doctor                检查工具链、标准库与清单\n");
     t.add("  metadata              输出项目图 JSON\n");
+    t.add("  vendor                依赖复制到 vendor/ 并改写清单\n");
     t.add("  add <依赖> --path <目录>  写入 path 依赖\n");
     t.add("  version               打印 kerf 与工具链版本\n");
     t.add("选项：--manifest-path <文件> -j <并发> -p <包> --target <目标> --profile <dev|release>\n");

@@ -20,6 +20,7 @@ import kerf.tests::*;
 import kerf.cli::*;
 import kerf.lockfile::*;
 import kerf.workspace::*;
+import kerf.vendor::*;
 import mortise.lang.system::*;
 import mortise.lang.process::*;
 import mortise.lang.signals::*;
@@ -144,7 +145,7 @@ s32 loadProject(Cli& c, Project& out) {
     if (out.manifest.hasWorkspace) return 0;
     if (!packageSelected(c, out.manifest.name)) return fail("包未选中", out.manifest.name, 2);
     fillGraph(&out.manifest, &out.graph);
-    if (!out.graph.ok) return fail("依赖", out.graph.error, 3);
+    if (!out.graph.ok) return fail(out.graph.what, out.graph.error, 3);
     char[] imps = imports(allSources(&out.manifest));
     char[] missing = missingImports(&out.manifest, &out.graph, imps);
     usize nm = blobCount(missing);
@@ -253,7 +254,7 @@ s32 buildPackage(Manifest& root, Cli& c, SignalFd& sig) {
     if (!packageSelected(c, root.name)) return fail("包未选中", root.name, 2);
     Graph g = new Graph();
     fillGraph(&root, &g);
-    if (!g.ok) return fail("依赖", g.error, 3);
+    if (!g.ok) return fail(g.what, g.error, 3);
     char[] imps = imports(allSources(&root));
     char[] missing = missingImports(&root, &g, imps);
     usize nm = blobCount(missing);
@@ -548,7 +549,7 @@ s32 cmdDoctor(Cli& c) {
     Graph g = new Graph();
     fillGraph(&m, &g);
     if (!g.ok) {
-        println(concat("错误：依赖：", g.error));
+        println(concat3("错误：", g.what, concat("：", g.error)));
         problems = problems + 1;
     } else {
         println(concat("依赖 ", numStr((s64)g.count)));
@@ -720,6 +721,7 @@ s32 cmdMetadata(Cli& c) {
         i = i + 1;
     }
     t.add("],\"dependencies\":[");
+    char[] specs = copyOf(m.depSpecs);
     i = 0;
     while (i < m.depCount) {
         if (i > 0) t.ch(',');
@@ -727,6 +729,11 @@ s32 cmdMetadata(Cli& c) {
         jsonString(t, blobAt(m.depNames, i));
         t.add(",\"path\":");
         jsonString(t, blobAt(m.depPaths, i));
+        char[] spec = blobAt(specs, i);
+        if (depIsGit(spec)) {
+            t.add(",\"git\":");
+            jsonString(t, depUrl(spec));
+        }
         t.add("}");
         i = i + 1;
     }
@@ -737,6 +744,37 @@ s32 cmdMetadata(Cli& c) {
     appendLockStatus(t, m.root, tc, set);
     t.add("}");
     println(t.value());
+    return 0;
+}
+
+/* vendor：依赖源码树落到 vendor/<名称>/，清单条目改写为 path */
+s32 cmdVendor(Cli& c) {
+    s32 rw = rejectWorkspaceRoot(c, "vendor");
+    if (rw != 0) return rw;
+    Manifest root = load(manifestPathOf(c));
+    if (!root.ok) return fail("清单", root.error, 2);
+    if (!packageSelected(c, root.name)) return fail("包未选中", root.name, 2);
+    VendorOut v = vendorAll(&root);
+    if (!v.ok) return fail(v.what, v.error, v.code);
+    char[] names = copyOf(v.names);
+    char[] dirs = copyOf(v.dirs);
+    usize i = 0;
+    while (i < v.count) {
+        if (!c.quiet) println(concat3("vendor ", blobAt(names, i), concat("：", blobAt(dirs, i))));
+        i = i + 1;
+    }
+    if (c.json) {
+        Text t = new Text(128);
+        t.add("{\"event\":\"finished\",\"ok\":true,\"vendored\":");
+        t.num((s64)v.count);
+        t.add("}");
+        println(t.value());
+    } else if (!c.quiet) {
+        Text t = new Text(64);
+        t.add("vendor 完成 ");
+        t.num((s64)v.count);
+        println(t.value());
+    }
     return 0;
 }
 
@@ -804,6 +842,7 @@ s32 main(char** args) {
     if (eq(cmd, "clean")) return cmdClean(c);
     if (eq(cmd, "doctor")) return cmdDoctor(c);
     if (eq(cmd, "metadata")) return cmdMetadata(c);
+    if (eq(cmd, "vendor")) return cmdVendor(c);
     if (eq(cmd, "add")) return cmdAdd(c);
     return fail("未知命令", cmd, 2);
 }

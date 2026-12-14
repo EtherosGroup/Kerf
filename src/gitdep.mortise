@@ -1,0 +1,279 @@
+/*
+ * kerf.gitdep —— git 依赖取用
+ *
+ * 取用目标：<包根>/build/kerf/git/<名称>-<短 rev>/
+ * 复用：<名称>.index 记录 url 与引用，命中且 .kerf-rev 与目录一致时不调用 git（离线可用）；
+ *       显式修订另按 <名称>-<rev 前 12 位> 直接命中
+ * 取用顺序：索引复用 → 显式修订复用 → clone + checkout + rev-parse
+ * 成功返回 checkout 目录；失败返回空串，git 输出首行写 build/kerf/tmp/git-<名称>.fail
+ */
+
+package kerf;
+
+namespace gitdep;
+
+import kerf.text::*;
+import kerf.fsutil::*;
+import mortise.lang.process::*;
+import mortise.io.fs::*;
+
+private char[] trimEnd(char[] s) {
+    usize n = len(s);
+    while (n > 0) {
+        char c = s[n - 1];
+        if (c == '\n' || c == '\r' || c == ' ' || c == '\t') n = n - 1;
+        else break;
+    }
+    return slice(s, 0, n);
+}
+
+/* 首行，去掉行尾空白 */
+private char[] firstLine(char[] s) {
+    if (s == null) return copyOf("");
+    usize n = len(s);
+    usize i = 0;
+    while (i < n && s[i] != '\n') i = i + 1;
+    return trimEnd(slice(s, 0, i));
+}
+
+private bool isHexRev(char[] s) {
+    usize n = len(s);
+    if (n < 7 || n > 40) return false;
+    usize i = 0;
+    while (i < n) {
+        char c = s[i];
+        bool hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+        if (!hex) return false;
+        i = i + 1;
+    }
+    return true;
+}
+
+/* 目录名用的短修订：前 12 位 */
+private char[] shortRev(char[] rev) {
+    if (len(rev) > 12) return slice(rev, 0, 12);
+    return copyOf(rev);
+}
+
+private char[] markerOf(char[] dir) {
+    char[] txt = readText(join(dir, ".kerf-rev"));
+    if (txt == null) return copyOf("");
+    return trimEnd(txt);
+}
+
+/* rev 与 .kerf-rev 前缀一致（显式修订可能是短 sha） */
+private bool markerMatches(char[] dir, char[] rev) {
+    char[] got = markerOf(dir);
+    if (len(got) == 0 || len(rev) == 0) return false;
+    if (startsWith(got, rev)) return true;
+    if (startsWith(rev, got)) return true;
+    return false;
+}
+
+private char[] indexValue(char[] txt, char[] key) {
+    usize n = len(txt);
+    usize kl = len(key);
+    usize i = 0;
+    while (i < n) {
+        usize st = i;
+        while (i < n && txt[i] != '\n') i = i + 1;
+        char[] line = trimEnd(slice(txt, st, i));
+        if (i < n) i = i + 1;
+        if (len(line) > kl && line[kl] == ' ' && startsWith(line, key)) {
+            return slice(line, kl + 1, len(line));
+        }
+    }
+    return copyOf("");
+}
+
+/* 索引命中的 checkout 目录；未命中返回空串 */
+private char[] cachedDir(char[] gitDir, char[] name, char[] url, char[] refSpec) {
+    char[] txt = readText(join(gitDir, concat(name, ".index")));
+    if (txt == null) return copyOf("");
+    char[] iu = indexValue(txt, "url");
+    char[] ir = indexValue(txt, "ref");
+    char[] iv = indexValue(txt, "rev");
+    char[] id = indexValue(txt, "dir");
+    if (!eq(iu, url) || !eq(ir, refSpec) || len(iv) == 0 || len(id) == 0) return copyOf("");
+    char[] dir = join(gitDir, id);
+    if (!isDir(dir)) return copyOf("");
+    if (!markerMatches(dir, iv)) return copyOf("");
+    return dir;
+}
+
+/* 显式修订的目录名可离线推算 */
+private char[] fixedDir(char[] gitDir, char[] name, char[] rev) {
+    char[] dir = join(gitDir, concat(concat(name, "-"), shortRev(rev)));
+    if (!isDir(dir)) return copyOf("");
+    if (!markerMatches(dir, rev)) return copyOf("");
+    return dir;
+}
+
+private s32 runGit(char[] gitExe, char[] argv, char[] cwd, char[] outPath, char[] errPath) {
+    s32[1] st = new s32[1];
+    s32 rc = runCaptured(gitExe, argv, cwd, 120000, outPath, errPath, st);
+    if (rc != 0) return rc;
+    if (exited(st[0]) && exitCode(st[0]) == 0) return 0;
+    if (!exited(st[0])) return 128 + termSig(st[0]);
+    return exitCode(st[0]);
+}
+
+private char[] gitError(char[] outPath, char[] errPath, s32 rc) {
+    char[] err = readText(errPath);
+    char[] line = firstLine(err);
+    if (len(line) > 0) return line;
+    char[] out = readText(outPath);
+    char[] line2 = firstLine(out);
+    if (len(line2) > 0) return line2;
+    return concat("退出码 ", numStr((s64)rc));
+}
+
+private char[] cloneArgv(char[] url, char[] dir) {
+    Text t = new Text(512);
+    t.add("clone");
+    t.add("\0--quiet");
+    t.add("\0--no-hardlinks");
+    t.add("\0");
+    t.add(url);
+    t.add("\0");
+    t.add(dir);
+    return t.value();
+}
+
+private char[] checkoutArgv(char[] refValue) {
+    Text t = new Text(128);
+    t.add("checkout");
+    t.add("\0--quiet");
+    t.add("\0");
+    t.add(refValue);
+    return t.value();
+}
+
+private char[] revParseArgv() {
+    Text t = new Text(32);
+    t.add("rev-parse");
+    t.add("\0HEAD");
+    return t.value();
+}
+
+private void writeIndex(char[] gitDir, char[] name, char[] url, char[] refSpec, char[] rev, char[] dir) {
+    Text t = new Text(256);
+    t.add("url ");
+    t.add(url);
+    t.add("\nref ");
+    t.add(refSpec);
+    t.add("\nrev ");
+    t.add(rev);
+    t.add("\ndir ");
+    t.add(baseOf(dir));
+    t.add("\n");
+    writeText(join(gitDir, concat(name, ".index")), t.value());
+}
+
+/* clone；成功返回空串，失败返回 git 输出首行 */
+private char[] cloneStep(char[] gitExe, char[] url, char[] tmp, char[] gitDir, char[] outPath, char[] errPath) {
+    s32 rc = runGit(gitExe, cloneArgv(url, tmp), gitDir, outPath, errPath);
+    if (rc == 0 && isDir(tmp)) return copyOf("");
+    return gitError(outPath, errPath, rc);
+}
+
+/* checkout 引用；成功返回空串，失败返回 git 输出首行 */
+private char[] checkoutStep(char[] gitExe, char[] refValue, char[] tmp, char[] outPath, char[] errPath) {
+    s32 rc = runGit(gitExe, checkoutArgv(refValue), tmp, outPath, errPath);
+    if (rc == 0) return copyOf("");
+    return gitError(outPath, errPath, rc);
+}
+
+/* 取 HEAD 的完整修订；失败返回空串 */
+private char[] headRev(char[] gitExe, char[] tmp, char[] outPath, char[] errPath) {
+    s32 rc = runGit(gitExe, revParseArgv(), tmp, outPath, errPath);
+    char[] txt = readText(outPath);
+    if (rc != 0 || txt == null) return copyOf("");
+    return trimEnd(txt);
+}
+
+/* checkout 落到 <名称>-<短 rev>；成功返回目录，失败返回空串 */
+private char[] landCheckout(char[] gitDir, char[] name, char[] rev, char[] tmp) {
+    char[] finalDir = join(gitDir, concat(concat(name, "-"), shortRev(rev)));
+    if (!isDir(finalDir)) {
+        if (rename(tmp, finalDir) != 0) return copyOf("");
+    } else {
+        removeTree(tmp);
+    }
+    if (!markerMatches(finalDir, rev)) writeText(join(finalDir, ".kerf-rev"), concat(rev, "\n"));
+    return copyOf(finalDir);
+}
+
+/* 取用并落地；失败把 git 输出首行写进 failPath */
+private char[] fetchFresh(char[] gitDir, char[] name, char[] url, char[] refKind, char[] refValue,
+                          char[] failPath, char[] outPath, char[] errPath) {
+    char[] gitExe = findExe("git");
+    if (gitExe == null) {
+        writeText(failPath, "git 不可用");
+        return copyOf("");
+    }
+    char[] tmp = join(gitDir, concat(name, ".tmp"));
+    removeTree(tmp);
+    char[] cloneErr = cloneStep(gitExe, url, tmp, gitDir, outPath, errPath);
+    if (len(cloneErr) > 0) {
+        removeTree(tmp);
+        writeText(failPath, cloneErr);
+        return copyOf("");
+    }
+    if (!eq(refKind, "default")) {
+        char[] coErr = checkoutStep(gitExe, refValue, tmp, outPath, errPath);
+        if (len(coErr) > 0) {
+            removeTree(tmp);
+            writeText(failPath, coErr);
+            return copyOf("");
+        }
+    }
+    char[] rev = headRev(gitExe, tmp, outPath, errPath);
+    if (len(rev) == 0) {
+        removeTree(tmp);
+        writeText(failPath, "git 未返回修订");
+        return copyOf("");
+    }
+    char[] finalDir = landCheckout(gitDir, name, rev, tmp);
+    if (len(finalDir) == 0) {
+        removeTree(tmp);
+        writeText(failPath, "无法移动 checkout");
+        return copyOf("");
+    }
+    writeIndex(gitDir, name, url, concat(concat(refKind, ":"), refValue), rev, finalDir);
+    return copyOf(finalDir);
+}
+
+/* 取用 git 依赖；refKind 取 default / rev / branch / tag
+ * 成功 0，checkout 目录写进 build/kerf/tmp/git-<名称>.dir
+ * 失败 3，git 输出首行写进 build/kerf/tmp/git-<名称>.fail */
+public s32 take(char[] pkgRoot, char[] name, char[] url, char[] refKind, char[] refValue) {
+    char[] gitDir = join(pkgRoot, "build/kerf/git");
+    mkdirAll(gitDir);
+    char[] tmpRoot = join(pkgRoot, "build/kerf/tmp");
+    mkdirAll(tmpRoot);
+    char[] dirPath = join(tmpRoot, concat(concat("git-", name), ".dir"));
+    char[] failPath = join(tmpRoot, concat(concat("git-", name), ".fail"));
+    char[] refSpec = concat(concat(refKind, ":"), refValue);
+    char[] cached = cachedDir(gitDir, name, url, refSpec);
+    if (len(cached) > 0) {
+        remove(failPath);
+        writeText(dirPath, cached);
+        return 0;
+    }
+    char[] fixed = fixedDir(gitDir, name, refValue);
+    if (len(fixed) > 0) {
+        remove(failPath);
+        writeText(dirPath, fixed);
+        return 0;
+    }
+    char[] got = fetchFresh(gitDir, name, url, refKind, refValue, failPath,
+                            join(tmpRoot, concat(concat("git-", name), ".out")),
+                            join(tmpRoot, concat(concat("git-", name), ".err")));
+    if (len(got) > 0) {
+        remove(failPath);
+        writeText(dirPath, got);
+        return 0;
+    }
+    return 3;
+}

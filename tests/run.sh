@@ -213,6 +213,156 @@ expect_exit "依赖环退出码 3" 3 $?
 expect_has "依赖环报错" "依赖环" ../../cycle.txt
 cd ../..
 
+# ---- vendor：path 依赖复制与清单改写 ----
+mkdir -p dep/app/src
+cat > dep/app/kerf.json <<'EOF'
+{
+  "schema": 1,
+  "package": { "name": "app", "version": "0.1.0" },
+  "targets": { "bin": [ { "name": "app", "sources": ["src/main.mortise"] } ] },
+  "dependencies": { "greet": { "path": "../greet" } }
+}
+EOF
+cat > dep/app/src/main.mortise <<'EOF'
+package app;
+
+namespace main;
+
+import greet.lib::*;
+import mortise.io.stdio::*;
+
+s32 main(char** args) {
+    println(greeting());
+    return 0;
+}
+EOF
+cd dep/app
+"$KERF" build > ../../vendor-pre.txt 2>&1
+expect_exit "vendor 前构建退出码 0" 0 $?
+"$KERF" vendor > ../../vendor-path.txt 2>&1
+expect_exit "vendor（path 依赖）退出码 0" 0 $?
+[ -f vendor/greet/kerf.json ] && ok "vendor 复制 path 依赖" || bad "vendor 未复制 path 依赖"
+expect_has "vendor 改写清单为 path" '"path": "vendor/greet"' kerf.json
+"$KERF" build --locked > ../../vendor-locked.txt 2>&1
+expect_exit "vendor 后 --locked 退出码 2" 2 $?
+expect_has "vendor 后锁文件过期" "锁文件不一致" ../../vendor-locked.txt
+"$KERF" build > ../../vendor-build.txt 2>&1
+expect_exit "vendor 后构建退出码 0" 0 $?
+"$KERF" run > ../../vendor-run.txt 2>&1
+expect_exit "vendor 后运行退出码 0" 0 $?
+expect_has "vendor 后运行输出" "来自依赖" ../../vendor-run.txt
+cp kerf.json ../../vendor-m1.json
+"$KERF" vendor > /dev/null 2>&1
+cmp -s kerf.json ../../vendor-m1.json && ok "vendor 重复执行清单不变" || bad "vendor 重复执行清单变化"
+cd ../..
+
+# ---- git 依赖：本地仓库、rev 固定与变更、离线复用、vendor ----
+mkdir -p gitdep/repo/src gitdep/app/src
+cat > gitdep/repo/kerf.json <<'EOF'
+{
+  "schema": 1,
+  "package": { "name": "greet", "version": "0.1.0" },
+  "targets": { "lib": [ { "name": "greet", "sources": ["src/greet.mortise"] } ] },
+  "dependencies": {}
+}
+EOF
+cat > gitdep/repo/src/greet.mortise <<'EOF'
+package greet;
+
+namespace lib;
+
+public char[] greeting() { return "来自 git 依赖"; }
+EOF
+cd gitdep/repo
+git init -q
+git config user.email kerf@example.com
+git config user.name kerf
+git config commit.gpgsign false
+git add -A
+git -c commit.gpgsign=false commit -q --no-gpg-sign -m one
+REV1=$(git rev-parse HEAD)
+cd ..
+cat > app/kerf.json <<EOF
+{
+  "schema": 1,
+  "package": { "name": "gapp", "version": "0.1.0" },
+  "targets": { "bin": [ { "name": "gapp", "sources": ["src/main.mortise"] } ] },
+  "dependencies": { "greet": { "git": "../repo", "rev": "$REV1" } }
+}
+EOF
+cat > app/src/main.mortise <<'EOF'
+package gapp;
+
+namespace main;
+
+import greet.lib::*;
+import mortise.io.stdio::*;
+
+s32 main(char** args) {
+    println(greeting());
+    return 0;
+}
+EOF
+cd app
+"$KERF" run > ../../git-run.txt 2>&1
+expect_exit "git 依赖 run 退出码 0" 0 $?
+expect_has "git 依赖输出" "来自 git 依赖" ../../git-run.txt
+if ls build/kerf/git/greet-*/.kerf-rev >/dev/null 2>&1; then ok "git 依赖写 .kerf-rev"; else bad "git 依赖未写 .kerf-rev"; fi
+mv ../repo ../repo.offline
+rm -rf build/kerf/dev
+"$KERF" run > ../../git-offline.txt 2>&1
+expect_exit "git 依赖离线复用退出码 0" 0 $?
+expect_has "git 依赖离线复用输出" "来自 git 依赖" ../../git-offline.txt
+mv ../repo.offline ../repo
+cd ../repo
+printf 'package greet;\n\nnamespace lib;\n\npublic char[] greeting() { return "来自新提交"; }\n' > src/greet.mortise
+git add -A
+git -c commit.gpgsign=false commit -q --no-gpg-sign -m two
+cd ../app
+"$KERF" run > ../../git-pinned.txt 2>&1
+expect_exit "rev 固定时 run 退出码 0" 0 $?
+expect_has "rev 固定不随新提交变化" "来自 git 依赖" ../../git-pinned.txt
+REV2=$(cd ../repo && git rev-parse HEAD)
+sed "s/$REV1/$REV2/" kerf.json > kerf.tmp
+mv kerf.tmp kerf.json
+"$KERF" run > ../../git-rev2.txt 2>&1
+expect_exit "rev 变更后 run 退出码 0" 0 $?
+expect_has "rev 变更后取新提交" "来自新提交" ../../git-rev2.txt
+"$KERF" vendor > ../../git-vendor.txt 2>&1
+expect_exit "git 依赖 vendor 退出码 0" 0 $?
+[ -f vendor/greet/kerf.json ] && ok "vendor 复制 git 依赖" || bad "vendor 未复制 git 依赖"
+expect_has "vendor 改写 git 条目" '"path": "vendor/greet"' kerf.json
+if [ -d vendor/greet/.git ]; then bad "vendor 复制了 .git"; else ok "vendor 跳过 .git"; fi
+"$KERF" build > ../../git-vendor-build.txt 2>&1
+expect_exit "vendor 后 git 项目构建退出码 0" 0 $?
+"$KERF" run > ../../git-vendor-run.txt 2>&1
+expect_exit "vendor 后 git 项目运行退出码 0" 0 $?
+expect_has "vendor 后 git 项目输出" "来自新提交" ../../git-vendor-run.txt
+cd ../..
+
+# ---- git 依赖取用失败 ----
+mkdir -p gitbad/src
+cat > gitbad/kerf.json <<'EOF'
+{
+  "schema": 1,
+  "package": { "name": "gbad", "version": "0.1.0" },
+  "targets": { "bin": [ { "name": "gbad", "sources": ["src/main.mortise"] } ] },
+  "dependencies": { "gone": { "git": "../no-such-repo", "rev": "0123456789abcdef0123456789abcdef01234567" } }
+}
+EOF
+cat > gitbad/src/main.mortise <<'EOF'
+package gbad;
+
+namespace main;
+
+s32 main(char** args) { return 0; }
+EOF
+cd gitbad
+"$KERF" build > ../gitbad.txt 2>&1
+expect_exit "git 取用失败退出码 3" 3 $?
+expect_has "git 取用失败报错" "依赖取用失败" ../gitbad.txt
+cd ..
+
 # ---- 多 bin 目标：并行调度 ----
 mkdir -p multi/src
 cat > multi/kerf.json <<'EOF'

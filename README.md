@@ -2,7 +2,7 @@
 
 Mortise 项目的构建驱动：清单解析、依赖图、并行调用 `mortisec`、指纹增量、workspace、锁文件、诊断渲染
 
-状态：v0.2（workspace、Kerf.lock、单包 path 依赖、host 目标、bin 目标）
+状态：v0.2（workspace、Kerf.lock、path / git 依赖、vendor、host 目标、bin 目标）
 实现语言：Mortise；编译器 = 仓库外的 `mortisec`
 
 ## 构建
@@ -26,6 +26,7 @@ Mortise 项目的构建驱动：清单解析、依赖图、并行调用 `mortise
 | `kerf clean` | 删除 build/kerf |
 | `kerf doctor` | 检查清单、工具链、标准库、构建目录、依赖 |
 | `kerf metadata` | 输出项目图 JSON（`kerf-metadata/1`），含锁状态 |
+| `kerf vendor` | 依赖源码树复制到 `vendor/<名称>/`，清单条目改写为 path |
 | `kerf add <依赖> --path <目录>` | 写入 path 依赖 |
 
 全局选项：`--manifest-path` `-j <并发>` `-p <包|成员>` `--target <host|tenon>` `--profile <dev|release>` `--locked` `--json` `--verbose` `--quiet`
@@ -49,6 +50,17 @@ Mortise 项目的构建驱动：清单解析、依赖图、并行调用 `mortise
 }
 ```
 
+git 依赖（`rev` / `branch` / `tag` 三选一，缺省取远端默认分支；本地路径按清单目录解析）：
+
+```json
+{
+  "dependencies": {
+    "greet": { "git": "https://example.com/greet.git", "tag": "v0.2.0" },
+    "tool": { "git": "../tool", "rev": "3f2a1c9e8b7d6a5f4e3d2c1b0a99887766554433" }
+  }
+}
+```
+
 workspace 根：
 
 ```json
@@ -62,7 +74,8 @@ workspace 根：
 
 - `schema` 必须是 1；未知字段报错
 - `targets.bin` 的源文件必须含 `main`；`targets.lib` 不得含 `main`
-- `dependencies` 的键 = 依赖包名，值只有 `path`（相对当前清单目录）
+- `dependencies` 的键 = 依赖包名，值取 `path` 或 `git` 之一：`path` 是相对当前清单目录的目录；`git` 是仓库地址或本地路径，可带 `rev` / `branch` / `tag`
+- git 依赖取用到 `<包根>/build/kerf/git/<名称>-<短 rev>/`，目录内 `.kerf-rev` 记录完整修订；`<名称>.index` 记录地址与引用，命中即复用（离线可用）
 - 依赖包不得含 bin 目标；依赖环、包名冲突都是依赖解析错误
 - 缺省值集中在 `src/manifest.mortise`：target=host、opt=true、gc=true、debug/boundsCheck/warnings=false
 - `workspace.members` 是相对根清单目录的成员目录，每项含自己的 `kerf.json`
@@ -74,7 +87,7 @@ workspace 根：
 单包：
 
 1 读清单并校验
-2 递归加载 path 依赖，构成包图（拒绝环与包名冲突）
+2 递归加载依赖，构成包图（拒绝环与包名冲突）；git 依赖先取用到 build/kerf/git/，失败报「依赖取用失败」退出码 3
 3 扫描 import：`mortise.*` 视为标准库提供，其它前缀必须命中本包或某个依赖包名
 4 组织单元：本包目标源文件 + 全部依赖源文件（v0.2 是整包源码合并，`mortisec --elf` 单单元直出 ELF）
 5 `mortisec --check --diagnostics-json` 语义检查；有错误直接输出
@@ -156,6 +169,8 @@ src/fsutil.mortise 目录遍历、哈希、可执行文件查找
 src/jdoc.mortise  jsondom 薄封装
 src/manifest.mortise 清单加载与校验（含 workspace 成员）
 src/graph.mortise 依赖图与 import 检查
+src/gitdep.mortise git 依赖取用与复用
+src/vendor.mortise 依赖复制与清单改写
 src/workspace.mortise workspace 成员加载与选择
 src/lockfile.mortise  Kerf.lock 读写与一致性比较
 src/plan.mortise  构建单元、命令行、指纹
@@ -172,7 +187,11 @@ tests/run.sh      端到端回归
 - 成员清单必须全部可加载；`-p` 只影响编译范围，不影响校验范围
 - 锁文件记录工具链、标准库、成员集合与源摘要；target / profile / 码生选项不参与
 - 锁文件的源摘要与标准库路径含绝对路径，换目录或换机器后不保证一致
-- 只有 path 依赖；git / registry 未实现
+- 依赖只有 path 与 git 两种来源；registry 未实现
+- git 依赖按 rev 变化整目录重新 clone，不在旧 checkout 上 fetch；旧目录留在 build/kerf/git/ 下
+- git 依赖的 checkout 在 build/kerf/ 内，`kerf clean` 会一并删除，离线复用随之中断
+- `kerf vendor` 只复制直接依赖，不改写被复制依赖自己的清单
+- vendor 跳过 `.git` 目录与顶层 `build` 目录
 - 只有 host 目标；tenon 目标仅透传 `--target`
 - 整包源码合并：依赖不走 `--obj` 分离编译，无外部 `ld`
 - 每个单元全量编译；增量只到「整单元跳过」粒度
@@ -182,5 +201,5 @@ tests/run.sh      端到端回归
 ## 回归
 
 ```sh
-./tests/run.sh     # 85 条端到端断言
+./tests/run.sh     # 113 条端到端断言（含 git 依赖与 vendor）
 ```

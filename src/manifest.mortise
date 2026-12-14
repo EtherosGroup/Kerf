@@ -4,8 +4,9 @@
  * 默认值集中在这一层：构建选项缺省 target=host / opt=true / gc=true / debug=false /
  * boundsCheck=false / warnings=false
  * 校验：schema 必须是 1；未知字段报错；bin 目标必须有 main，lib 目标不得有 main；
- * 依赖只接受 path 形式（版本依赖属于 v0.3）
- * 源文件与依赖路径一律相对清单所在目录解析并归一化为绝对路径
+ * 依赖取 path 或 git 二选一；git 可带 rev / branch / tag，缺省为远端默认分支
+ * 源文件与 path 依赖一律相对清单所在目录解析并归一化为绝对路径；
+ * git 依赖的本地路径同规则，远端地址原样保存
  */
 
 package kerf;
@@ -42,7 +43,8 @@ public class Manifest {
     public char[] libSrc;
     public usize libCount;
     public char[] depNames;
-    public char[] depPaths;
+    public char[] depPaths;      /* path 依赖为绝对目录，git 依赖解析前为 "-" */
+    public char[] depSpecs;      /* 来源描述：path，或 git<TAB>地址<TAB>形式<TAB>引用值 */
     public usize depCount;
     public bool hasWorkspace;  /* 根清单是否带 workspace */
     public char[] memberDirs;  /* 成员目录绝对路径，'\0' 分隔 */
@@ -77,6 +79,7 @@ public class Manifest {
         this.libCount = zero;
         this.depNames = "";
         this.depPaths = "";
+        this.depSpecs = "";
         this.depCount = zero;
         this.hasWorkspace = false;
         this.memberDirs = "";
@@ -288,34 +291,148 @@ private void parseTargetsRoot(Doc& doc, s32 r, Manifest& m) {
     }
 }
 
+/* 依赖名同时作 checkout 与 vendor 目录名 */
+private bool validDepName(char[] name) {
+    usize n = len(name);
+    if (n == 0 || n > 64) return false;
+    usize i = 0;
+    while (i < n) {
+        char c = name[i];
+        bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                  c == '_' || c == '.' || c == '-';
+        if (!ok) return false;
+        i = i + 1;
+    }
+    return name[0] != '.' && name[0] != '-';
+}
+
+/* git 值：绝对路径或以 . 开头按本地路径解析，其余按远端地址原样保存 */
+private char[] gitSource(char[] root, char[] v) {
+    if (isAbs(v)) return clean(v);
+    if (len(v) > 0 && v[0] == '.') return normalize(join(root, v));
+    return copyOf(v);
+}
+
 private void parseDependencies(Doc& doc, s32 r, Manifest& m) {
     s32 deps = doc.child(r, "dependencies");
     if (deps < 0) return;
     if (!doc.isObject(deps)) { fail(m, "字段 dependencies 不是对象"); return; }
     usize n = doc.count(deps);
+    if (n > 64) { fail(m, "依赖过多"); return; }
     Text names = new Text(64);
     Text paths = new Text(256);
+    Text specs = new Text(256);
+    char[] rootDir = copyOf(m.root);
     usize i = 0;
     while (i < n) {
         char[] name = doc.keyAt(deps, i);
         s32 d = doc.memberAt(deps, i);
         if (name == null || len(name) == 0) { fail(m, "依赖名为空"); return; }
+        if (!validDepName(name)) { fail(m, concat("依赖名非法：", name)); return; }
         if (!doc.isObject(d)) { fail(m, concat("依赖不是对象：", name)); return; }
-        if (!keysAllowed(doc, d, "path", m, "dependencies")) return;
+        if (!keysAllowed(doc, d, "path\0git\0rev\0branch\0tag", m, "dependencies")) return;
         s32 pn = doc.child(d, "path");
+        s32 gn = doc.child(d, "git");
         char[] pv = (pn >= 0) ? doc.str(pn) : null;
-        if (pv == null || len(pv) == 0) { fail(m, concat("依赖缺少 path：", name)); return; }
-        char[] abs = normalize(join(m.root, pv));
+        char[] gv = (gn >= 0) ? doc.str(gn) : null;
+        char[] path = "-";
+        char[] spec = "path";
+        if (pv != null && gv != null) {
+            fail(m, concat("依赖来源冲突：", name));
+            return;
+        } else if (pv == null && gv == null) {
+            fail(m, concat("依赖缺少来源：", name));
+            return;
+        } else if (pv != null) {
+            path = normalize(join(rootDir, pv));
+        } else {
+            spec = gitSpec(doc, d, name, rootDir, gv, m);
+            if (!m.ok) return;
+        }
         if (names.length() > 0) names.ch('\0');
         names.add(name);
         if (paths.length() > 0) paths.ch('\0');
-        paths.add(abs);
+        paths.add(path);
+        if (specs.length() > 0) specs.ch('\0');
+        specs.add(spec);
         i = i + 1;
     }
     m.depCount = n;
     m.depNames = copyOf(names.value());
     m.depPaths = copyOf(paths.value());
+    m.depSpecs = copyOf(specs.value());
 }
+
+/* git 依赖的来源描述：git<TAB>地址<TAB>形式<TAB>引用值；引用不合法时置清单错误并返回空串 */
+private char[] gitSpec(Doc& doc, s32 d, char[] name, char[] rootDir, char[] gv, Manifest& m) {
+    char[] out = copyOf("");
+    s32 rv = doc.child(d, "rev");
+    s32 bv = doc.child(d, "branch");
+    s32 tv = doc.child(d, "tag");
+    s32 hooked = 0;
+    if (rv >= 0) hooked = hooked + 1;
+    if (bv >= 0) hooked = hooked + 1;
+    if (tv >= 0) hooked = hooked + 1;
+    if (hooked > 1) {
+        fail(m, concat("依赖引用冲突：", name));
+    } else if (len(gv) == 0) {
+        fail(m, concat("依赖 git 地址为空：", name));
+    } else {
+        char[] refKind = copyOf("default");
+        char[] refValue = copyOf("-");
+        s32 refNode = rv;
+        if (rv >= 0) refKind = copyOf("rev");
+        if (bv >= 0) {
+            refKind = copyOf("branch");
+            refNode = bv;
+        }
+        if (tv >= 0) {
+            refKind = copyOf("tag");
+            refNode = tv;
+        }
+        if (hooked > 0) {
+            char[] rvv = doc.str(refNode);
+            if (rvv == null || len(rvv) == 0) {
+                fail(m, concat("依赖引用为空：", name));
+            } else {
+                refValue = rvv;
+            }
+        }
+        if (m.ok) {
+            char[] src = gitSource(rootDir, gv);
+            out = concat("git\t", concat(src, concat("\t", concat(refKind, concat("\t", refValue)))));
+        }
+    }
+    return out;
+}
+
+/* ---- 依赖来源描述读取：path 或 git<TAB>地址<TAB>形式<TAB>引用值 ---- */
+
+public bool depIsGit(char[] spec) {
+    return startsWith(spec, "git\t");
+}
+
+/* 按 '\t' 取第 index 段；越界返回空串 */
+private char[] specField(char[] s, usize index) {
+    usize n = len(s);
+    usize k = 0;
+    usize st = 0;
+    usize i = 0;
+    while (i <= n) {
+        bool edge = (i == n) || (s[i] == '\t');
+        if (edge) {
+            if (k == index) return slice(s, st, i);
+            k = k + 1;
+            st = i + 1;
+        }
+        i = i + 1;
+    }
+    return "";
+}
+
+public char[] depUrl(char[] spec) { return specField(spec, 1); }
+public char[] depRefKind(char[] spec) { return specField(spec, 2); }
+public char[] depRefValue(char[] spec) { return specField(spec, 3); }
 
 /* 源文件存在性 + main 约束 */
 private void validateTargets(Manifest& m) {
@@ -490,6 +607,128 @@ public char[] addDepJson(char[] text, char[] name, char[] path) {
     t.add("\n  ");
     t.add(slice(text, i + 1, n));
     return t.value();
+}
+
+/* ---- 清单文本的条目改写 ---- */
+
+private usize skipWs(char[] s, usize i) {
+    usize n = len(s);
+    usize k = i;
+    while (k < n) {
+        char c = s[k];
+        if (c == ' ' || c == '\t' || c == '\n' || c == '\r') k = k + 1;
+        else break;
+    }
+    return k;
+}
+
+/* i 指向 '"'；返回越过闭合引号的下标 */
+private usize skipString(char[] s, usize i) {
+    usize n = len(s);
+    usize k = i + 1;
+    while (k < n) {
+        char c = s[k];
+        if (c == '\\') k = k + 2;
+        else if (c == '"') return k + 1;
+        else k = k + 1;
+    }
+    return n;
+}
+
+/* 值的结束下标（不含）；对象与数组按同类括号配对，字符串按引号 */
+private usize valueEnd(char[] s, usize i) {
+    usize n = len(s);
+    if (i >= n) return n;
+    char c = s[i];
+    if (c == '"') return skipString(s, i);
+    if (c == '{' || c == '[') {
+        char open = c;
+        char close = (c == '{') ? '}' : ']';
+        s32 depth = 0;
+        usize k = i;
+        while (k < n) {
+            char d = s[k];
+            if (d == '"') {
+                k = skipString(s, k);
+            } else {
+                if (d == open) depth = depth + 1;
+                else if (d == close) {
+                    depth = depth - 1;
+                    if (depth == 0) return k + 1;
+                }
+                k = k + 1;
+            }
+        }
+        return n;
+    }
+    usize k = i;
+    while (k < n) {
+        char d = s[k];
+        if (d == ',' || d == '}' || d == ']' || d == ' ' || d == '\t' || d == '\n' || d == '\r') break;
+        k = k + 1;
+    }
+    return k;
+}
+
+/* 在对象里找键 name，值的区间写入 span；找不到返回 -1 */
+private s32 memberSpan(char[] s, usize objStart, char[] name, usize[] span) {
+    usize n = len(s);
+    usize i = skipWs(s, objStart + 1);
+    s32 hit = -1;
+    while (hit < 0 && i < n && s[i] != '}') {
+        if (s[i] != '"') {
+            i = n;
+        } else {
+            usize kEnd = skipString(s, i);
+            char[] key = slice(s, i + 1, kEnd - 1);
+            i = skipWs(s, kEnd);
+            if (i < n && s[i] == ':') {
+                i = skipWs(s, i + 1);
+                if (i < n) {
+                    usize vEnd = valueEnd(s, i);
+                    if (eq(key, name)) {
+                        span[0] = i;
+                        span[1] = vEnd;
+                        hit = (s32)i;
+                    } else {
+                        i = skipWs(s, vEnd);
+                        if (i < n && s[i] == ',') i = skipWs(s, i + 1);
+                    }
+                }
+            }
+        }
+    }
+    return hit;
+}
+
+/* 把 dependencies 里 name 的值改写为 { "path": path }，其余字节原样保留
+ * 找不到 dependencies、条目或结构异常时返回 null */
+public char[] rewriteDepJson(char[] text, char[] name, char[] path) {
+    char[] out = null;
+    s32 k = find(text, "\"dependencies\"");
+    if (k >= 0) {
+        usize n = len(text);
+        usize i = skipWs(text, (usize)k + len("\"dependencies\""));
+        if (i < n && text[i] == ':') {
+            i = skipWs(text, i + 1);
+            if (i < n && text[i] == '{') {
+                usize[] span = new usize[2];
+                s32 hit = memberSpan(text, i, name, span);
+                if (hit >= 0) {
+                    Text entry = new Text(64);
+                    entry.add("{ \"path\": ");
+                    jsonString(entry, path);
+                    entry.add(" }");
+                    Text t = new Text(n + 64);
+                    t.add(slice(text, 0, span[0]));
+                    t.add(entry.value());
+                    t.add(slice(text, span[1], n));
+                    out = t.value();
+                }
+            }
+        }
+    }
+    return out;
 }
 
 /* 默认入口源文件 */
