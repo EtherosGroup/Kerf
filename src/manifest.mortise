@@ -189,12 +189,15 @@ private void parseTargetsInto(Doc& doc, s32 arr, char[] kindName, Manifest& m, b
         if (isBin) m.binSrcStart[i] = srcs.length(); else m.libSrcStart[i] = srcs.length();
         usize ns = doc.count(src);
         usize k = 0;
+        bool firstSrc = true;
         while (k < ns) {
             s32 s2 = doc.at(src, k);
             char[] raw = (s2 >= 0) ? doc.str(s2) : null;
             if (raw == null || len(raw) == 0) { fail(m, concat("源文件名为空：", name)); return; }
             char[] abs = normalize(join(m.root, raw));
+            if (!firstSrc) srcs.ch('\0');
             srcs.add(abs);
+            firstSrc = false;
             k = k + 1;
         }
         if (isBin) m.binSrcEnd[i] = srcs.length(); else m.libSrcEnd[i] = srcs.length();

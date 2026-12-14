@@ -8,7 +8,7 @@ Mortise 项目的构建驱动：清单解析、依赖图、并行调用 `mortise
 ## 构建
 
 ```sh
-./bootstrap.sh                 # 用 mortisec 直接编出 build/kerf
+./bootstrap.sh                 # 用 mortisec 直接编出 build/bin/kerf
 ```
 
 `bootstrap.sh` 定位工具链的顺序：`KERF_MORTISEC` / `KERF_STDLIB` 环境变量 → `../mortise/compiler/build/mortisec` 与 `../mortise/stdlib/mortise`
@@ -74,7 +74,7 @@ Mortise 项目的构建驱动：清单解析、依赖图、并行调用 `mortise
 ## 目录
 
 ```
-bootstrap.sh      首次构建
+bootstrap.sh      首次构建（产物 build/bin/kerf）
 kerf.json         Kerf 自己的清单
 src/main.mortise  入口与命令实现
 src/cli.mortise   参数解析

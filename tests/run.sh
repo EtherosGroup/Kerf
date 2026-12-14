@@ -7,7 +7,7 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 MORTISE=${MORTISE_ROOT:-$(cd "$ROOT/../mortise" 2>/dev/null && pwd)}
 export KERF_MORTISEC=${KERF_MORTISEC:-$MORTISE/compiler/build/mortisec}
 export KERF_STDLIB=${KERF_STDLIB:-$MORTISE/stdlib/mortise}
-KERF=$ROOT/build/kerf
+KERF=$ROOT/build/bin/kerf
 
 fail=0
 pass=0
@@ -250,6 +250,15 @@ cd ..
 "$KERF" unknown > unknown.txt 2>&1
 expect_exit "未知命令退出码 2" 2 $?
 expect_has "未知命令报错" "未知命令" unknown.txt
+
+# ---- 自举：kerf 构建自身 ----
+cd "$ROOT"
+rm -rf build/kerf/dev
+"$KERF" build > "$WORK/self.txt" 2>&1
+expect_exit "自举构建退出码 0" 0 $?
+if [ -x build/kerf/dev/host/kerf ]; then ok "自举产物存在"; else bad "自举产物缺失"; fi
+if ./build/kerf/dev/host/kerf version > "$WORK/selfver.txt" 2>&1; then ok "自举产物可运行"; else bad "自举产物不可运行"; fi
+cd "$WORK"
 
 echo "----"
 echo "kerf 端到端：$pass PASS / $fail FAIL"

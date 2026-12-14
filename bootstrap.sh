@@ -17,7 +17,7 @@ if [ ! -d "$STDLIB" ]; then
     echo "错误：标准库目录缺失：$STDLIB" >&2
     exit 1
 fi
-mkdir -p "$ROOT/build"
-"$MORTISEC" --elf --no-gc --stdlib "$STDLIB" "$ROOT"/src/*.mortise -o "$ROOT/build/kerf"
-chmod +x "$ROOT/build/kerf"
-echo "构建完成：$ROOT/build/kerf"
+mkdir -p "$ROOT/build/bin"
+"$MORTISEC" --elf --no-gc --stdlib "$STDLIB" "$ROOT"/src/*.mortise -o "$ROOT/build/bin/kerf"
+chmod +x "$ROOT/build/bin/kerf"
+echo "构建完成：$ROOT/build/bin/kerf"
