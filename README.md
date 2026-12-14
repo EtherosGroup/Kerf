@@ -22,6 +22,7 @@ Mortise 项目的构建驱动：清单解析、依赖图、并行调用 `mortise
 | `kerf build` | 构建全部 bin 目标；`-p` 选包 |
 | `kerf run [参数...]` | 构建后运行 bin，退出码透传（信号 → 128+signo） |
 | `kerf check` | 只跑 `mortisec --check --diagnostics-json` |
+| `kerf test` | 编译并运行 `tests/**/*.mortise`；期望值见下 |
 | `kerf clean` | 删除 build/kerf |
 | `kerf doctor` | 检查清单、工具链、标准库、构建目录、依赖 |
 | `kerf metadata` | 输出项目图 JSON（`kerf-metadata/1`） |
@@ -65,6 +66,18 @@ Mortise 项目的构建驱动：清单解析、依赖图、并行调用 `mortise
 7 按 `-j` 并行执行 `mortisec --elf`，每个单元一组 stdout/stderr 日志
 8 输出摘要；失败时回放日志
 
+## 测试
+
+用例来自 `<包根>/tests` 下的 `*.mortise`（排除已声明的目标源文件）；每个用例的编译单元 = 用例文件 + 本包 lib 目标源文件 + 全部依赖源文件
+
+| 文件 | 作用 |
+| --- | --- |
+| `<用例>.exit` | 期望退出码，缺省 0 |
+| `<用例>.out` | 期望 stdout，逐字节比对 |
+| `<用例>.in` | 标准输入 |
+
+产物与日志写 `build/kerf/test/`；失败回放 stdout 与 stderr；`-j` 控制编译与运行的并发
+
 ## 指纹
 
 输入：`mortisec --version` 全文、mortisec 二进制 SHA-256、标准库目录树 SHA-256、target / profile / 码生选项、源文件内容 SHA-256（按路径排序）、编译参数
@@ -86,6 +99,7 @@ src/graph.mortise 依赖图与 import 检查
 src/plan.mortise  构建单元、命令行、指纹
 src/exec.mortise  任务调度与构建锁
 src/diag.mortise  诊断渲染
+src/tcase.mortise 测试用例发现、编译、运行与比对
 tests/run.sh      端到端回归
 ```
 
@@ -101,5 +115,5 @@ tests/run.sh      端到端回归
 ## 回归
 
 ```sh
-./tests/run.sh     # 34 条端到端断言
+./tests/run.sh     # 49 条端到端断言
 ```

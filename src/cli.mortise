@@ -177,6 +177,7 @@ public char[] usage() {
     t.add("  build                 构建全部目标（-p 指定包）\n");
     t.add("  run [参数...]         构建后运行 bin，退出码透传\n");
     t.add("  check                 只做语义检查\n");
+    t.add("  test                  编译并运行 tests/*.mortise（\.exit / \.out / \ .in）\n");
     t.add("  clean                 删除 build/kerf\n");
     t.add("  doctor                检查工具链、标准库与清单\n");
     t.add("  metadata              输出项目图 JSON\n");

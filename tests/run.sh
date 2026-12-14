@@ -246,6 +246,111 @@ expect_exit "多 bin run 退出码 0" 0 $?
 expect_has "多 bin run 取第一个目标" "A" ../multirun.txt
 cd ..
 
+# ---- test：用例发现、stdin/stdout、期望退出码 ----
+mkdir -p tsuite/src tsuite/tests
+cat > tsuite/kerf.json <<'EOF'
+{
+  "schema": 1,
+  "package": { "name": "tsuite", "version": "0.1.0" },
+  "build": { "target": "host", "gc": true },
+  "targets": {
+    "bin": [ { "name": "app", "sources": ["src/main.mortise"] } ],
+    "lib": [ { "name": "core", "sources": ["src/core.mortise"] } ]
+  },
+  "dependencies": {}
+}
+EOF
+cat > tsuite/src/core.mortise <<'EOF'
+package tsuite;
+
+namespace core;
+
+public s32 add(s32 a, s32 b) { return a + b; }
+EOF
+cat > tsuite/src/main.mortise <<'EOF'
+package tsuite;
+
+namespace appmain;
+
+import tsuite.core::*;
+import mortise.io.stdio::*;
+
+s32 main(char** args) {
+    println(add(1, 2));
+    return 0;
+}
+EOF
+cat > tsuite/tests/add.mortise <<'EOF'
+package tsuite.t;
+
+namespace addtest;
+
+import tsuite.core::*;
+
+s32 main(char** args) {
+    if (add(2, 3) != 5) return 1;
+    return 0;
+}
+EOF
+printf '0\n' > tsuite/tests/add.mortise.exit
+cat > tsuite/tests/want7.mortise <<'EOF'
+package tsuite.t;
+
+namespace want7;
+
+s32 main(char** args) { return 7; }
+EOF
+printf '7\n' > tsuite/tests/want7.mortise.exit
+cat > tsuite/tests/print.mortise <<'EOF'
+package tsuite.t;
+
+namespace printtest;
+
+import mortise.io.stdio::*;
+
+s32 main(char** args) {
+    println("hi");
+    return 0;
+}
+EOF
+printf 'hi\n' > tsuite/tests/print.mortise.out
+cat > tsuite/tests/stdin.mortise <<'EOF'
+package tsuite.t;
+
+namespace stdintest;
+
+import mortise.io.stdio::*;
+
+s32 main(char** args) {
+    char[] buf = new char[64];
+    s32 n = readLine(buf);
+    if (n <= 0) return 1;
+    s32 i = 0;
+    while (i < n) { print(buf[i]); i = i + 1; }
+    newline();
+    return 0;
+}
+EOF
+printf 'hello\n' > tsuite/tests/stdin.mortise.in
+printf 'hello\n' > tsuite/tests/stdin.mortise.out
+cd tsuite
+"$KERF" test > ../tsuite.txt 2>&1
+expect_exit "test 全部通过退出码 0" 0 $?
+expect_has "test 统计" "测试 4/4 通过" ../tsuite.txt
+cat > tests/fail.mortise <<'EOF'
+package tsuite.t;
+
+namespace failtest;
+
+s32 main(char** args) { return 3; }
+EOF
+printf '0\n' > tests/fail.mortise.exit
+"$KERF" test > ../tfail.txt 2>&1
+expect_exit "test 有用例失败退出码 1" 1 $?
+expect_has "test 报出用例名" "tests/fail" ../tfail.txt
+expect_has "test 报出期望退出码" "退出码 3" ../tfail.txt
+cd ..
+
 # ---- 用法错误 ----
 "$KERF" unknown > unknown.txt 2>&1
 expect_exit "未知命令退出码 2" 2 $?
