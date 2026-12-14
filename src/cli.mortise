@@ -23,6 +23,7 @@ public class Cli {
     public char[] addPath;
     public s32 jobs;
     public bool json;
+    public bool locked;
     public bool verbose;
     public bool quiet;
     public bool help;
@@ -41,6 +42,7 @@ public class Cli {
         this.addPath = "";
         this.jobs = 0;
         this.json = false;
+        this.locked = false;
         this.verbose = false;
         this.quiet = false;
         this.help = false;
@@ -85,6 +87,9 @@ public Cli parse(char** args) {
             i = i + 1;
         } else if (eq(a, "--json")) {
             c.json = true;
+            i = i + 1;
+        } else if (eq(a, "--locked")) {
+            c.locked = true;
             i = i + 1;
         } else if (eq(a, "--verbose")) {
             c.verbose = true;
@@ -174,7 +179,7 @@ public char[] usage() {
     t.add("kerf <命令> [选项]\n");
     t.add("  new <名字>            生成 bin 项目骨架\n");
     t.add("  init                  在当前目录生成清单与 src/\n");
-    t.add("  build                 构建全部目标（-p 指定包）\n");
+    t.add("  build                 构建全部目标（-p 指定包或 workspace 成员）\n");
     t.add("  run [参数...]         构建后运行 bin，退出码透传\n");
     t.add("  check                 只做语义检查\n");
     t.add("  test                  编译并运行 tests/*.mortise（\.exit / \.out / \ .in）\n");
@@ -184,6 +189,6 @@ public char[] usage() {
     t.add("  add <依赖> --path <目录>  写入 path 依赖\n");
     t.add("  version               打印 kerf 与工具链版本\n");
     t.add("选项：--manifest-path <文件> -j <并发> -p <包> --target <目标> --profile <dev|release>\n");
-    t.add("      --json --verbose --quiet --help --version\n");
+    t.add("      --locked --json --verbose --quiet --help --version\n");
     return t.value();
 }

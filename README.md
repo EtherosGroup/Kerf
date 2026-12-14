@@ -1,8 +1,8 @@
 # Kerf
 
-Mortise 项目的构建驱动：清单解析、依赖图、并行调用 `mortisec`、指纹增量、诊断渲染
+Mortise 项目的构建驱动：清单解析、依赖图、并行调用 `mortisec`、指纹增量、workspace、锁文件、诊断渲染
 
-状态：v0.1（单包、path 依赖、host 目标、bin 目标）
+状态：v0.2（workspace、Kerf.lock、单包 path 依赖、host 目标、bin 目标）
 实现语言：Mortise；编译器 = 仓库外的 `mortisec`
 
 ## 构建
@@ -19,20 +19,22 @@ Mortise 项目的构建驱动：清单解析、依赖图、并行调用 `mortise
 | --- | --- |
 | `kerf new <名字>` | 生成 bin 项目骨架（清单 + src/main.mortise + .gitignore） |
 | `kerf init` | 当前目录生成清单与 src/（已存在则报错） |
-| `kerf build` | 构建全部 bin 目标；`-p` 选包 |
+| `kerf build` | 构建全部 bin 目标；workspace 根构建全部成员；`-p` 选包或成员 |
 | `kerf run [参数...]` | 构建后运行 bin，退出码透传（信号 → 128+signo） |
 | `kerf check` | 只跑 `mortisec --check --diagnostics-json` |
 | `kerf test` | 编译并运行 `tests/**/*.mortise`；期望值见下 |
 | `kerf clean` | 删除 build/kerf |
 | `kerf doctor` | 检查清单、工具链、标准库、构建目录、依赖 |
-| `kerf metadata` | 输出项目图 JSON（`kerf-metadata/1`） |
+| `kerf metadata` | 输出项目图 JSON（`kerf-metadata/1`），含锁状态 |
 | `kerf add <依赖> --path <目录>` | 写入 path 依赖 |
 
-全局选项：`--manifest-path` `-j <并发>` `-p <包>` `--target <host|tenon>` `--profile <dev|release>` `--json` `--verbose` `--quiet`
+全局选项：`--manifest-path` `-j <并发>` `-p <包|成员>` `--target <host|tenon>` `--profile <dev|release>` `--locked` `--json` `--verbose` `--quiet`
 
 退出码：0 成功 / 1 构建失败 / 2 用法或清单错误 / 3 依赖解析错误
 
 ## 清单
+
+单包：
 
 ```json
 {
@@ -47,6 +49,15 @@ Mortise 项目的构建驱动：清单解析、依赖图、并行调用 `mortise
 }
 ```
 
+workspace 根：
+
+```json
+{
+  "schema": 1,
+  "workspace": { "members": ["app", "lib"] }
+}
+```
+
 规则：
 
 - `schema` 必须是 1；未知字段报错
@@ -54,17 +65,66 @@ Mortise 项目的构建驱动：清单解析、依赖图、并行调用 `mortise
 - `dependencies` 的键 = 依赖包名，值只有 `path`（相对当前清单目录）
 - 依赖包不得含 bin 目标；依赖环、包名冲突都是依赖解析错误
 - 缺省值集中在 `src/manifest.mortise`：target=host、opt=true、gc=true、debug/boundsCheck/warnings=false
+- `workspace.members` 是相对根清单目录的成员目录，每项含自己的 `kerf.json`
+- workspace 根可以没有 `package` 与 `targets`；有 `targets` 时也不参与构建
+- 成员不能是 workspace 根；成员之间仍用 `dependencies` 的 path 依赖
 
 ## 构建流程
+
+单包：
 
 1 读清单并校验
 2 递归加载 path 依赖，构成包图（拒绝环与包名冲突）
 3 扫描 import：`mortise.*` 视为标准库提供，其它前缀必须命中本包或某个依赖包名
-4 组织单元：本包目标源文件 + 全部依赖源文件（v0.1 是整包源码合并，`mortisec --elf` 单单元直出 ELF）
+4 组织单元：本包目标源文件 + 全部依赖源文件（v0.2 是整包源码合并，`mortisec --elf` 单单元直出 ELF）
 5 `mortisec --check --diagnostics-json` 语义检查；有错误直接输出
 6 计算指纹，命中则跳过编译
 7 按 `-j` 并行执行 `mortisec --elf`，每个单元一组 stdout/stderr 日志
 8 输出摘要；失败时回放日志
+
+workspace 根：
+
+1 按 `workspace.members` 逐个加载成员清单、依赖图与 import 检查
+2 `-p` 按成员路径、成员目录名或包名筛选；未命中报未知成员，退出码 2
+3 逐成员执行单包流程；产物与日志在 `build/kerf/<成员>/<profile>/<target>/`
+4 全部选中成员成功后写根 `Kerf.lock`
+
+## 锁文件
+
+`kerf build` 成功后写 `<包根>/Kerf.lock`；workspace 根写根目录，记录全部成员。
+
+```json
+{
+  "format": "kerf-lock/1",
+  "toolchain": {
+    "version": "mortisec 0.1.0\nabi 2\ncommit 324f0aa\ntarget host x86_64 little-endian\n",
+    "sha256": "<mortisec 二进制 SHA-256>"
+  },
+  "stdlib": {
+    "path": "<标准库目录>",
+    "sha256": "<目录树 SHA-256>"
+  },
+  "members": [
+    { "name": "app", "version": "0.1.0", "sourceDigest": "<源码联合哈希>" }
+  ]
+}
+```
+
+| 字段 | 含义 |
+| --- | --- |
+| `toolchain.version` | `mortisec --version` 全文 |
+| `toolchain.sha256` | mortisec 二进制 SHA-256 |
+| `stdlib.sha256` | 标准库目录树 SHA-256 |
+| `members[].sourceDigest` | 成员源码与依赖源码的路径 + 内容联合哈希 |
+
+行为：
+
+- 无锁文件：构建成功后写入
+- 锁文件与当前工具链、标准库、成员集合、源摘要一致：不写
+- 任一变化：构建成功后重写，stderr 一行 `Kerf.lock 更新：<变化>`
+- `--locked`：锁缺失、损坏或不一致时报错退出码 2，不写
+- 构建失败不写锁文件
+- `kerf metadata` 的 `lock.status`：`match` / `missing` / `stale` / `invalid` / `unknown`
 
 ## 测试
 
@@ -82,7 +142,7 @@ Mortise 项目的构建驱动：清单解析、依赖图、并行调用 `mortise
 
 输入：`mortisec --version` 全文、mortisec 二进制 SHA-256、标准库目录树 SHA-256、target / profile / 码生选项、源文件内容 SHA-256（按路径排序）、编译参数
 
-产物：`build/kerf/<profile>/<target>/<单元>.json` 记录指纹、产物路径与源文件清单；指纹一致且产物存在 → 跳过
+产物：`build/kerf/<profile>/<target>/<单元>.json` 记录指纹、产物路径与源文件清单；workspace 成员在 `build/kerf/<成员>/` 下；指纹一致且产物存在 → 跳过
 
 ## 目录
 
@@ -94,8 +154,10 @@ src/cli.mortise   参数解析
 src/text.mortise  字符串、路径、Text
 src/fsutil.mortise 目录遍历、哈希、可执行文件查找
 src/jdoc.mortise  jsondom 薄封装
-src/manifest.mortise 清单加载与校验
+src/manifest.mortise 清单加载与校验（含 workspace 成员）
 src/graph.mortise 依赖图与 import 检查
+src/workspace.mortise workspace 成员加载与选择
+src/lockfile.mortise  Kerf.lock 读写与一致性比较
 src/plan.mortise  构建单元、命令行、指纹
 src/exec.mortise  任务调度与构建锁
 src/diag.mortise  诊断渲染
@@ -103,17 +165,22 @@ src/tcase.mortise 测试用例发现、编译、运行与比对
 tests/run.sh      端到端回归
 ```
 
-## 限制（v0.1）
+## 限制（v0.2）
 
-- 只有 path 依赖；git / registry / lock 未实现
+- workspace 根只支持 `build` / `metadata` / `doctor` / `clean`；`check` / `test` / `run` 在根上直接报错，需进成员目录
+- workspace 根的 `targets` 不参与构建
+- 成员清单必须全部可加载；`-p` 只影响编译范围，不影响校验范围
+- 锁文件记录工具链、标准库、成员集合与源摘要；target / profile / 码生选项不参与
+- 锁文件的源摘要与标准库路径含绝对路径，换目录或换机器后不保证一致
+- 只有 path 依赖；git / registry 未实现
 - 只有 host 目标；tenon 目标仅透传 `--target`
 - 整包源码合并：依赖不走 `--obj` 分离编译，无外部 `ld`
 - 每个单元全量编译；增量只到「整单元跳过」粒度
-- 并发 kerf 由 `build/kerf/lock` 拒绝；跨机器/跨用户不适用
-- `--json` 事件流只有 diagnostic / finished 两类
+- 并发 kerf 由 `build/kerf/lock` 拒绝；workspace 使用根锁；跨机器/跨用户不适用
+- `--json` 事件流只有 diagnostic / unit-start / unit-finish / finished 四类
 
 ## 回归
 
 ```sh
-./tests/run.sh     # 49 条端到端断言
+./tests/run.sh     # 82 条端到端断言
 ```

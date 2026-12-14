@@ -1,0 +1,214 @@
+/*
+ * kerf.lockfile —— Kerf.lock 读写与一致性比较
+ *
+ * 锁文件是 JSON：format / toolchain（version 全文 + 二进制 SHA-256）/
+ * stdlib（目录 + 树 SHA-256）/ members（name / version / sourceDigest）
+ * sourceDigest = 成员源码与依赖源码的「绝对路径 + 内容哈希」联合哈希
+ * 比较按成员顺序逐项进行；工具链、标准库、成员集合、源码任一不同即陈旧
+ */
+
+package kerf;
+
+namespace lockfile;
+
+import kerf.text::*;
+import kerf.fsutil::*;
+import kerf.manifest::*;
+import kerf.graph::*;
+import kerf.jdoc::*;
+import mortise.io.fs::*;
+
+public class MemberInfo {
+    public char[] name;
+    public char[] version;
+    public char[] sourceDigest;
+
+    public MemberInfo() {
+        this.name = "";
+        this.version = "";
+        this.sourceDigest = "";
+    }
+}
+
+/* 锁文件里的成员清单，顺序与 workspace 声明一致 */
+public class MemberSet {
+    public MemberInfo[] items;
+    public usize count;
+
+    public MemberSet() {
+        usize cap = 64;
+        this.items = new MemberInfo[cap];
+        this.count = 0;
+    }
+
+    public void add(char[] name, char[] version, char[] digest) {
+        if (this.count >= 64) return;
+        this.items[this.count] = new MemberInfo();
+        MemberInfo& it = this.items[this.count];
+        it.name = copyOf(name);
+        it.version = copyOf(version);
+        it.sourceDigest = copyOf(digest);
+        this.count = this.count + 1;
+    }
+}
+
+public class LockState {
+    public char[] path;
+    public bool exists;
+    public bool valid;
+    public bool stale;
+    public bool toolchainChanged;
+    public bool stdlibChanged;
+    public bool memberChanged;
+    public bool sourceChanged;
+    public char[] reason;
+
+    public LockState() {
+        this.path = "";
+        this.exists = false;
+        this.valid = true;
+        this.stale = false;
+        this.toolchainChanged = false;
+        this.stdlibChanged = false;
+        this.memberChanged = false;
+        this.sourceChanged = false;
+        this.reason = "";
+    }
+}
+
+/* 成员源码与依赖源码的联合哈希：绝对路径 + 内容哈希，按路径排序 */
+public char[] memberSourceDigest(Manifest& m, Graph& g) {
+    char[] files = sortBlob(blobJoin(allSources(m), g.depSources));
+    Text t = new Text(4096);
+    usize n = blobCount(files);
+    usize i = 0;
+    while (i < n) {
+        char[] f = blobAt(files, i);
+        char[] h = hashFile(f);
+        t.add(f);
+        t.ch('\0');
+        if (h == null) t.add("missing"); else t.add(h);
+        t.ch('\0');
+        i = i + 1;
+    }
+    return hashText(t.value());
+}
+
+private char[] fieldStr(Doc& d, s32 node, char[] key) {
+    if (node < 0) return "";
+    s32 c = d.child(node, key);
+    if (c < 0) return "";
+    char[] v = d.str(c);
+    if (v == null) return "";
+    return v;
+}
+
+private void markInvalid(LockState& st) {
+    st.valid = false;
+    st.stale = true;
+    st.reason = "锁文件损坏";
+}
+
+private char[] joinReasons(bool toolchain, bool stdlib, bool member, bool source) {
+    Text t = new Text(64);
+    if (toolchain) t.add("工具链变化");
+    if (stdlib) {
+        if (t.length() > 0) t.add("与");
+        t.add("标准库变化");
+    }
+    if (member) {
+        if (t.length() > 0) t.add("与");
+        t.add("成员变化");
+    }
+    if (source) {
+        if (t.length() > 0) t.add("与");
+        t.add("源摘要变化");
+    }
+    return t.value();
+}
+
+/* 读锁文件并与期望值比较；文件缺失时 exists=false，解析失败时 valid=false */
+public LockState inspectLock(char[] root, char[] version, char[] toolchainHash, char[] stdlibHash, MemberSet& want) {
+    LockState st = new LockState();
+    st.path = copyOf(join(root, "Kerf.lock"));
+    if (!isFile(st.path)) {
+        st.exists = false;
+        st.reason = "锁文件缺失";
+    } else {
+        st.exists = true;
+        char[] txt = readText(st.path);
+        if (txt == null) {
+            markInvalid(st);
+        } else {
+            Doc d = new Doc(txt);
+            if (!d.ok()) {
+                markInvalid(st);
+            } else {
+                s32 r = d.root();
+                char[] fmt = fieldStr(d, r, "format");
+                if (!eq(fmt, "kerf-lock/1")) {
+                    markInvalid(st);
+                } else {
+                    s32 tl = d.child(r, "toolchain");
+                    char[] lv = fieldStr(d, tl, "version");
+                    char[] lh = fieldStr(d, tl, "sha256");
+                    s32 sl = d.child(r, "stdlib");
+                    char[] sh = fieldStr(d, sl, "sha256");
+                    st.toolchainChanged = !eq(lv, version) || !eq(lh, toolchainHash);
+                    st.stdlibChanged = !eq(sh, stdlibHash);
+                    s32 ms = d.child(r, "members");
+                    usize n = 0;
+                    if (ms >= 0 && d.isArray(ms)) n = d.count(ms);
+                    if (n != want.count) st.memberChanged = true;
+                    usize i = 0;
+                    while (i < n && i < want.count) {
+                        s32 e = d.at(ms, i);
+                        char[] nm = fieldStr(d, e, "name");
+                        char[] ver = fieldStr(d, e, "version");
+                        char[] dig = fieldStr(d, e, "sourceDigest");
+                        if (!eq(nm, want.items[i].name) || !eq(ver, want.items[i].version)) st.memberChanged = true;
+                        if (!eq(dig, want.items[i].sourceDigest)) st.sourceChanged = true;
+                        i = i + 1;
+                    }
+                    st.stale = st.toolchainChanged || st.stdlibChanged || st.memberChanged || st.sourceChanged;
+                    if (st.stale) st.reason = joinReasons(st.toolchainChanged, st.stdlibChanged, st.memberChanged, st.sourceChanged);
+                }
+            }
+        }
+    }
+    return st;
+}
+
+public char[] lockStatus(LockState& st) {
+    if (!st.exists) return "missing";
+    if (!st.valid) return "invalid";
+    if (st.stale) return "stale";
+    return "match";
+}
+
+public s32 writeLock(char[] root, char[] version, char[] toolchainHash, char[] stdlibPath, char[] stdlibHash, MemberSet& set) {
+    Text t = new Text(4096);
+    t.add("{\n  \"format\": \"kerf-lock/1\",\n");
+    t.add("  \"toolchain\": {\n    \"version\": ");
+    jsonString(t, version);
+    t.add(",\n    \"sha256\": ");
+    jsonString(t, toolchainHash);
+    t.add("\n  },\n  \"stdlib\": {\n    \"path\": ");
+    jsonString(t, stdlibPath);
+    t.add(",\n    \"sha256\": ");
+    jsonString(t, stdlibHash);
+    t.add("\n  },\n  \"members\": [\n");
+    usize i = 0;
+    while (i < set.count) {
+        t.add("    { \"name\": ");
+        jsonString(t, set.items[i].name);
+        t.add(", \"version\": ");
+        jsonString(t, set.items[i].version);
+        t.add(", \"sourceDigest\": ");
+        jsonString(t, set.items[i].sourceDigest);
+        if (i + 1 < set.count) t.add(" },\n"); else t.add(" }\n");
+        i = i + 1;
+    }
+    t.add("  ]\n}\n");
+    return writeText(join(root, "Kerf.lock"), t.value());
+}

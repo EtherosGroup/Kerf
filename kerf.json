@@ -26,6 +26,8 @@
           "src/jdoc.mortise",
           "src/manifest.mortise",
           "src/graph.mortise",
+          "src/lockfile.mortise",
+          "src/workspace.mortise",
           "src/plan.mortise",
           "src/exec.mortise",
           "src/diag.mortise",

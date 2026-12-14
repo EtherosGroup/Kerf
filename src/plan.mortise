@@ -66,10 +66,12 @@ public class Plan {
     public Unit[] units;
     public usize count;
     public char[] root;
+    public char[] label;       /* workspace 成员路径，单包为空 */
     public char[] mortisec;
     public char[] stdlib;
     public char[] buildDir;
     public char[] logDir;
+    public char[] tmpDir;
     public char[] target;
     public char[] profile;
     public char[] toolchainText;
@@ -93,10 +95,12 @@ public class Plan {
         this.units = new Unit[cap];
         this.count = 0;
         this.root = ".";
+        this.label = "";
         this.mortisec = "";
         this.stdlib = "";
         this.buildDir = "";
         this.logDir = "";
+        this.tmpDir = "";
         this.target = "host";
         this.profile = "dev";
         this.toolchainText = "";
@@ -114,6 +118,27 @@ public class Plan {
         this.interrupted = false;
         this.error = "";
         this.ok = true;
+    }
+}
+
+/* 工具链探测结果：版本全文、二进制哈希、标准库树哈希 */
+public class ToolchainInfo {
+    public char[] mortisec;
+    public char[] stdlib;
+    public char[] version;
+    public char[] hash;
+    public char[] stdlibHash;
+    public bool ok;
+    public char[] error;
+
+    public ToolchainInfo() {
+        this.mortisec = "";
+        this.stdlib = "";
+        this.version = "";
+        this.hash = "";
+        this.stdlibHash = "";
+        this.ok = false;
+        this.error = "";
     }
 }
 
@@ -148,6 +173,59 @@ public char[] resolveStdlib(char[] root, char[] mortisec) {
     char[] cand2 = join(root, "../mortise/stdlib/mortise");
     if (isDir(cand2)) return normalize(cand2);
     return null;
+}
+
+/* 工具链探测：版本全文、二进制哈希、标准库树哈希
+ * 版本输出写 /tmp；不建构建目录 */
+public ToolchainInfo probeToolchain(char[] root) {
+    ToolchainInfo tc = new ToolchainInfo();
+    bool failed = false;
+    char[] mc = resolveMortisec(root);
+    char[] sd = "";
+    char[] h = "";
+    char[] sh = "";
+    if (mc == null) {
+        tc.error = "找不到 mortisec（KERF_MORTISEC / PATH / ../mortise/compiler/build）";
+        failed = true;
+    }
+    if (!failed) {
+        tc.mortisec = copyOf(mc);
+        sd = resolveStdlib(root, mc);
+        if (sd == null) {
+            tc.error = "找不到标准库目录（KERF_STDLIB / ../mortise/stdlib/mortise）";
+            failed = true;
+        }
+    }
+    if (!failed) {
+        tc.stdlib = copyOf(sd);
+        h = hashFile(mc);
+        if (h == null) {
+            tc.error = copyOf(concat("工具链不可读：", mc));
+            failed = true;
+        }
+    }
+    if (!failed) {
+        tc.hash = copyOf(h);
+        sh = hashDir(sd);
+        if (sh == null) {
+            tc.error = copyOf(concat("标准库目录不可读：", sd));
+            failed = true;
+        }
+    }
+    if (!failed) {
+        tc.stdlibHash = copyOf(sh);
+        char[] base = concat("/tmp/kerf-toolchain-", numStr((s64)getpid()));
+        char[] verPath = concat(base, ".txt");
+        char[] verErr = concat(base, ".err");
+        s32[1] st = new s32[1];
+        runCaptured(mc, "--version", root, 60000, verPath, verErr, st);
+        char[] ver = readText(verPath);
+        tc.version = ver == null ? "" : copyOf(ver);
+        remove(verPath);
+        remove(verErr);
+        tc.ok = true;
+    }
+    return tc;
 }
 
 /* ---- 命令行 ---- */
@@ -310,10 +388,11 @@ public s32 saveFingerprint(Plan& p, Unit& u) {
 
 /* ---- 计划生成 ---- */
 
-private void fillPlan(Plan& p, Manifest& root, Graph& g, Cli& c) {
-    p.root = root.root;
-    p.target = len(c.target) > 0 ? c.target : root.buildTarget;
-    p.profile = len(c.profile) > 0 ? c.profile : "dev";
+private void fillPlan(Plan& p, Manifest& root, Graph& g, Cli& c, ToolchainInfo& tc, char[] wsRoot, char[] member) {
+    p.root = copyOf(root.root);
+    p.label = copyOf(member);
+    p.target = len(c.target) > 0 ? copyOf(c.target) : copyOf(root.buildTarget);
+    p.profile = len(c.profile) > 0 ? copyOf(c.profile) : "dev";
     p.opt = root.opt;
     p.gc = root.gc;
     p.debug = root.debug;
@@ -327,37 +406,23 @@ private void fillPlan(Plan& p, Manifest& root, Graph& g, Cli& c) {
     p.json = c.json;
     p.verbose = c.verbose;
     p.quiet = c.quiet;
-    p.mortisec = resolveMortisec(root.root);
-    if (p.mortisec == null) {
-        p.ok = false;
-        p.error = "找不到 mortisec（KERF_MORTISEC / PATH / ../mortise/compiler/build）";
-        return;
+    p.mortisec = copyOf(tc.mortisec);
+    p.stdlib = copyOf(tc.stdlib);
+    p.toolchainText = copyOf(tc.version);
+    p.toolchainHash = copyOf(tc.hash);
+    p.stdlibHash = copyOf(tc.stdlibHash);
+    if (len(wsRoot) > 0) {
+        p.buildDir = join(wsRoot, concat("build/kerf/", concat(member, concat("/", concat(p.profile, concat("/", p.target))))));
+        p.logDir = join(wsRoot, concat("build/kerf/log/", member));
+        p.tmpDir = join(wsRoot, "build/kerf/tmp");
+    } else {
+        p.buildDir = join(root.root, concat("build/kerf/", concat(p.profile, concat("/", p.target))));
+        p.logDir = join(root.root, "build/kerf/log");
+        p.tmpDir = join(root.root, "build/kerf/tmp");
     }
-    p.stdlib = resolveStdlib(root.root, p.mortisec);
-    if (p.stdlib == null) {
-        p.ok = false;
-        p.error = "找不到标准库目录（KERF_STDLIB / ../mortise/stdlib/mortise）";
-        return;
-    }
-    p.buildDir = join(root.root, concat("build/kerf/", concat(p.profile, concat("/", p.target))));
-    p.logDir = join(root.root, "build/kerf/log");
     mkdirAll(p.buildDir);
     mkdirAll(p.logDir);
-    char[] tmpDir = join(root.root, "build/kerf/tmp");
-    mkdirAll(tmpDir);
-    char[] verPath = join(tmpDir, "toolchain.txt");
-    char[] verErr = join(tmpDir, "toolchain.err");
-    s32[1] st = new s32[1];
-    runCaptured(p.mortisec, "--version", p.root, 60000, verPath, verErr, st);
-    char[] ver = readText(verPath);
-    p.toolchainText = ver == null ? "" : copyOf(ver);
-    p.toolchainHash = hashFile(p.mortisec);
-    p.stdlibHash = hashDir(p.stdlib);
-    if (p.stdlibHash == null) {
-        p.ok = false;
-        p.error = copyOf(concat("标准库目录不可读：", p.stdlib));
-        return;
-    }
+    mkdirAll(p.tmpDir);
     usize n = root.binCount;
     usize made = 0;
     usize k = 0;
@@ -382,8 +447,43 @@ private void fillPlan(Plan& p, Manifest& root, Graph& g, Cli& c) {
     p.count = made;
 }
 
+/* 单元显示名：workspace 模式带成员前缀 */
+public char[] unitLabel(Plan& p, usize idx) {
+    if (len(p.label) == 0) return copyOf(p.units[idx].name);
+    return concat(p.label, concat("/", p.units[idx].name));
+}
+
 public Plan make(Manifest& root, Graph& g, Cli& c) {
     Plan p = new Plan();
-    fillPlan(p, root, g, c);
+    ToolchainInfo tc = probeToolchain(root.root);
+    if (tc.ok) {
+        fillPlan(p, root, g, c, tc, "", "");
+    } else {
+        p.ok = false;
+        p.error = copyOf(tc.error);
+    }
+    return p;
+}
+
+public Plan makeWith(Manifest& root, Graph& g, Cli& c, ToolchainInfo& tc) {
+    Plan p = new Plan();
+    if (tc.ok) {
+        fillPlan(p, root, g, c, tc, "", "");
+    } else {
+        p.ok = false;
+        p.error = copyOf(tc.error);
+    }
+    return p;
+}
+
+/* workspace 成员计划：产物与日志写 workspace 根的 build/kerf 下 */
+public Plan makeMember(Manifest& root, Graph& g, Cli& c, ToolchainInfo& tc, char[] wsRoot, char[] member) {
+    Plan p = new Plan();
+    if (tc.ok) {
+        fillPlan(p, root, g, c, tc, wsRoot, member);
+    } else {
+        p.ok = false;
+        p.error = copyOf(tc.error);
+    }
     return p;
 }

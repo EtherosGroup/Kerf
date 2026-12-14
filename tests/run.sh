@@ -60,6 +60,7 @@ cd hello
 "$KERF" build > ../build1.txt 2>&1
 expect_exit "build 退出码 0" 0 $?
 [ -x build/kerf/dev/host/hello ] && ok "build 产出 ELF" || bad "build 未产出 ELF"
+[ -f Kerf.lock ] && ok "build 生成锁文件" || bad "build 未生成锁文件"
 "$KERF" run > ../run.txt 2>&1
 expect_exit "run 退出码 0" 0 $?
 expect_has "run 输出" "hello from hello" ../run.txt
@@ -75,6 +76,7 @@ expect_has "check 通过" "检查通过" ../check.txt
 "$KERF" metadata > ../meta.txt 2>&1
 expect_exit "metadata 退出码 0" 0 $?
 expect_has "metadata 格式" "kerf-metadata/1" ../meta.txt
+expect_has "metadata 锁状态" "\"lock\":" ../meta.txt
 "$KERF" clean > /dev/null 2>&1
 "$KERF" build --json > ../jsonbuild.txt 2>&1
 expect_exit "--json build 退出码 0" 0 $?
@@ -244,6 +246,118 @@ expect_exit "多 bin 构建退出码 0" 0 $?
 "$KERF" run > ../multirun.txt 2>&1
 expect_exit "多 bin run 退出码 0" 0 $?
 expect_has "多 bin run 取第一个目标" "A" ../multirun.txt
+cd ..
+
+# ---- workspace：成员构建、-p 选择与锁文件 ----
+mkdir -p ws/app/src ws/lib/src ws/tool/src
+cat > ws/kerf.json <<'EOF'
+{ "schema": 1, "workspace": { "members": ["app", "lib", "tool"] } }
+EOF
+cat > ws/lib/kerf.json <<'EOF'
+{
+  "schema": 1,
+  "package": { "name": "wslib", "version": "0.1.0" },
+  "targets": { "lib": [ { "name": "wslib", "sources": ["src/lib.mortise"] } ] },
+  "dependencies": {}
+}
+EOF
+cat > ws/lib/src/lib.mortise <<'EOF'
+package wslib;
+
+namespace lib;
+
+public char[] tag() { return "来自 lib"; }
+EOF
+cat > ws/app/kerf.json <<'EOF'
+{
+  "schema": 1,
+  "package": { "name": "wsapp", "version": "0.1.0" },
+  "targets": { "bin": [ { "name": "wsapp", "sources": ["src/main.mortise"] } ] },
+  "dependencies": { "wslib": { "path": "../lib" } }
+}
+EOF
+cat > ws/app/src/main.mortise <<'EOF'
+package wsapp;
+
+namespace main;
+
+import wslib.lib::*;
+import mortise.io.stdio::*;
+
+s32 main(char** args) {
+    println(tag());
+    return 0;
+}
+EOF
+cat > ws/tool/kerf.json <<'EOF'
+{
+  "schema": 1,
+  "package": { "name": "tool", "version": "0.2.0" },
+  "targets": { "bin": [ { "name": "tool", "sources": ["src/main.mortise"] } ] },
+  "dependencies": {}
+}
+EOF
+cat > ws/tool/src/main.mortise <<'EOF'
+package tool;
+
+namespace main;
+
+import mortise.io.stdio::*;
+
+s32 main(char** args) { println("tool"); return 0; }
+EOF
+cd ws
+"$KERF" build > ../ws.txt 2>&1
+expect_exit "workspace 构建退出码 0" 0 $?
+[ -x build/kerf/app/dev/host/wsapp ] && ok "workspace 成员 app 产物" || bad "workspace 成员 app 产物缺失"
+[ -x build/kerf/tool/dev/host/tool ] && ok "workspace 成员 tool 产物" || bad "workspace 成员 tool 产物缺失"
+[ -f Kerf.lock ] && ok "workspace 生成锁文件" || bad "workspace 未生成锁文件"
+expect_has "锁文件格式" "kerf-lock/1" Kerf.lock
+expect_has "锁文件成员摘要" "sourceDigest" Kerf.lock
+expect_has "锁文件工具链" "\"toolchain\":" Kerf.lock
+expect_has "锁文件标准库" "\"stdlib\":" Kerf.lock
+./build/kerf/app/dev/host/wsapp > ../wsrun.txt 2>&1
+expect_exit "workspace 成员运行退出码 0" 0 $?
+expect_has "workspace 成员路径依赖" "来自 lib" ../wsrun.txt
+"$KERF" metadata > ../wsmeta.txt 2>&1
+expect_exit "workspace metadata 退出码 0" 0 $?
+expect_has "metadata workspace 成员" "\"workspace\":" ../wsmeta.txt
+expect_has "metadata 锁状态" "\"status\":\"match\"" ../wsmeta.txt
+sed -n '/"members"/,$p' Kerf.lock > ../lock-members-a.txt
+"$KERF" build > ../ws-again.txt 2>&1
+expect_exit "workspace 二次构建退出码 0" 0 $?
+sed -n '/"members"/,$p' Kerf.lock > ../lock-members-b.txt
+cmp -s ../lock-members-a.txt ../lock-members-b.txt && ok "锁文件成员段未变（二次构建）" || bad "锁文件成员段变化（二次构建）"
+"$KERF" clean > /dev/null 2>&1
+"$KERF" build -p app > ../wsp.txt 2>&1
+expect_exit "workspace -p 退出码 0" 0 $?
+[ -x build/kerf/app/dev/host/wsapp ] && ok "workspace -p 构建选中成员" || bad "workspace -p 未构建选中成员"
+if [ -e build/kerf/tool ]; then bad "workspace -p 构建了非选中成员"; else ok "workspace -p 跳过非选中成员"; fi
+"$KERF" build -p nope > ../wsbad.txt 2>&1
+expect_exit "workspace 未知成员退出码 2" 2 $?
+expect_has "workspace 未知成员报错" "未知成员" ../wsbad.txt
+cp Kerf.lock ../lock-base.json
+printf '\n/* 源摘要变化 */\n' >> app/src/main.mortise
+"$KERF" metadata > ../wsmeta2.txt 2>&1
+expect_has "metadata 锁状态 stale" "\"status\":\"stale\"" ../wsmeta2.txt
+"$KERF" build > ../lockupd.txt 2>&1
+expect_exit "源变化构建退出码 0" 0 $?
+expect_has "锁文件更新提示" "Kerf.lock 更新" ../lockupd.txt
+cmp -s Kerf.lock ../lock-base.json && bad "锁文件未随源变化更新" || ok "锁文件随源变化更新"
+cp Kerf.lock ../lock-now.json
+printf '\n/* 再次变化 */\n' >> app/src/main.mortise
+"$KERF" build --locked > ../lockfail.txt 2>&1
+expect_exit "--locked 源变化退出码 2" 2 $?
+expect_has "--locked 源变化报错" "锁文件不一致" ../lockfail.txt
+cmp -s Kerf.lock ../lock-now.json && ok "--locked 不写锁文件" || bad "--locked 写入了锁文件"
+"$KERF" build > /dev/null 2>&1
+"$KERF" build --locked > ../lockedok.txt 2>&1
+expect_exit "--locked 一致退出码 0" 0 $?
+rm -f Kerf.lock
+"$KERF" build --locked > ../lockmiss.txt 2>&1
+expect_exit "--locked 锁缺失退出码 2" 2 $?
+expect_has "--locked 锁缺失报错" "锁文件缺失" ../lockmiss.txt
+if [ -f Kerf.lock ]; then bad "--locked 锁缺失仍写文件"; else ok "--locked 锁缺失不写文件"; fi
 cd ..
 
 # ---- test：用例发现、stdin/stdout、期望退出码 ----

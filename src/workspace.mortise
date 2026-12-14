@@ -1,0 +1,137 @@
+/*
+ * kerf.workspace —— workspace 成员加载与选择
+ *
+ * 成员来自根清单的 workspace.members，每项是相对根清单目录的路径
+ * 成员清单、依赖图、import 检查都在这里完成；成员不能嵌套 workspace
+ * -p 按成员路径、成员目录名或包名匹配，未命中即未知成员（退出码 2）
+ */
+
+package kerf;
+
+namespace workspace;
+
+import kerf.text::*;
+import kerf.fsutil::*;
+import kerf.manifest::*;
+import kerf.graph::*;
+import kerf.lockfile::*;
+import kerf.cli::*;
+
+public class Member {
+    public char[] path;      /* 相对 workspace 根 */
+    public char[] dir;       /* 绝对目录 */
+    public Manifest manifest;
+    public Graph graph;
+    public char[] digest;
+    public bool selected;
+    public usize units;      /* 成员计划单元数 */
+
+    public Member() {
+        this.path = "";
+        this.dir = "";
+        this.manifest = new Manifest();
+        this.graph = new Graph();
+        this.digest = "";
+        this.selected = false;
+        this.units = 0;
+    }
+}
+
+public class Workspace {
+    public Member[] members;
+    public usize count;
+    public bool ok;
+    public char[] what;      /* 错误名词短语 */
+    public char[] error;     /* 错误值 */
+    public s32 code;
+
+    public Workspace() {
+        usize cap = 64;
+        this.members = new Member[cap];
+        this.count = 0;
+        this.ok = true;
+        this.what = "workspace";
+        this.error = "";
+        this.code = 2;
+    }
+
+    public void failWith(char[] whatIn, char[] detail, s32 codeIn) {
+        if (!this.ok) return;
+        this.ok = false;
+        this.what = copyOf(whatIn);
+        this.error = copyOf(detail);
+        this.code = codeIn;
+    }
+}
+
+private bool memberMatches(Member& mem, char[] want) {
+    if (eq(mem.manifest.name, want)) return true;
+    if (eq(mem.path, want)) return true;
+    if (eq(baseOf(mem.dir), want)) return true;
+    return false;
+}
+
+public Workspace loadWorkspace(Manifest& root, Cli& c) {
+    Workspace ws = new Workspace();
+    usize n = root.memberCount;
+    if (n == 0) ws.failWith("workspace", "workspace.members 为空", 2);
+    usize i = 0;
+    while (ws.ok && i < n) {
+        char[] dir = blobAt(root.memberDirs, i);
+        char[] mf = join(dir, "kerf.json");
+        ws.members[i] = new Member();
+        Member& mem = ws.members[i];
+        mem.dir = copyOf(dir);
+        mem.path = copyOf(relPath(root.root, dir));
+        mem.manifest = load(mf);
+        if (!mem.manifest.ok) {
+            ws.failWith("成员清单", concat(concat(mf, "："), mem.manifest.error), 2);
+        } else if (mem.manifest.hasWorkspace) {
+            ws.failWith("成员为 workspace 根", mem.path, 2);
+        } else {
+            mem.graph = loadGraph(&mem.manifest);
+            if (!mem.graph.ok) {
+                ws.failWith("成员依赖", concat(concat(mem.path, "："), mem.graph.error), 3);
+            } else {
+                char[] imps = imports(allSources(&mem.manifest));
+                char[] missing = missingImports(&mem.manifest, &mem.graph, imps);
+                if (blobCount(missing) > 0) {
+                    ws.failWith("未声明的依赖", concat(concat(mem.path, "："), blobAt(missing, 0)), 3);
+                } else {
+                    mem.digest = copyOf(memberSourceDigest(&mem.manifest, &mem.graph));
+                }
+            }
+        }
+        i = i + 1;
+    }
+    if (ws.ok) {
+        ws.count = n;
+        usize pn = blobCount(c.packages);
+        i = 0;
+        while (i < n) {
+            Member& mem = ws.members[i];
+            bool sel = pn == 0;
+            usize k = 0;
+            while (k < pn) {
+                if (memberMatches(mem, blobAt(c.packages, k))) sel = true;
+                k = k + 1;
+            }
+            mem.selected = sel;
+            i = i + 1;
+        }
+        usize k = 0;
+        while (ws.ok && k < pn) {
+            char[] want = blobAt(c.packages, k);
+            bool hit = false;
+            i = 0;
+            while (i < n && !hit) {
+                Member& mem = ws.members[i];
+                if (memberMatches(mem, want)) hit = true;
+                i = i + 1;
+            }
+            if (!hit) ws.failWith("未知成员", want, 2);
+            k = k + 1;
+        }
+    }
+    return ws;
+}

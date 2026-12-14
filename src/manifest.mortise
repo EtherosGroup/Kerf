@@ -15,6 +15,7 @@ namespace manifest;
 import kerf.text::*;
 import kerf.fsutil::*;
 import kerf.jdoc::*;
+import mortise.io.fs::*;
 import mortise.io.stdio;
 
 public class Manifest {
@@ -43,6 +44,9 @@ public class Manifest {
     public char[] depNames;
     public char[] depPaths;
     public usize depCount;
+    public bool hasWorkspace;  /* 根清单是否带 workspace */
+    public char[] memberDirs;  /* 成员目录绝对路径，'\0' 分隔 */
+    public usize memberCount;
     public bool ok;
     public char[] error;
 
@@ -74,6 +78,9 @@ public class Manifest {
         this.depNames = "";
         this.depPaths = "";
         this.depCount = zero;
+        this.hasWorkspace = false;
+        this.memberDirs = "";
+        this.memberCount = zero;
         this.ok = true;
         this.error = "";
     }
@@ -122,9 +129,53 @@ private s32 blobIndexOf(char[] blob, char[] item) {
 
 /* ---- 子对象解析 ---- */
 
+/* workspace 成员：相对根清单目录的路径，存绝对目录 */
+private void parseWorkspace(Doc& doc, s32 r, Manifest& m) {
+    s32 w = doc.child(r, "workspace");
+    if (w < 0) return;
+    if (!doc.isObject(w)) { fail(m, "字段 workspace 不是对象"); return; }
+    if (!keysAllowed(doc, w, "members", m, "workspace")) return;
+    s32 mem = doc.child(w, "members");
+    if (mem < 0 || !doc.isArray(mem)) { fail(m, "workspace.members 不是数组"); return; }
+    usize n = doc.count(mem);
+    if (n == 0) { fail(m, "workspace.members 为空"); return; }
+    if (n > 64) { fail(m, "workspace 成员过多"); return; }
+    Text dirs = new Text(256);
+    usize i = 0;
+    while (i < n) {
+        s32 e = doc.at(mem, i);
+        char[] raw = (e >= 0) ? doc.str(e) : null;
+        if (raw == null || len(raw) == 0) { fail(m, "workspace.members 含空项"); return; }
+        if (isAbs(raw)) { fail(m, concat("成员路径非相对：", raw)); return; }
+        char[] dir = join(m.root, raw);
+        char[] seen = dirs.value();
+        usize k = blobCount(seen);
+        usize j = 0;
+        while (j < k) {
+            if (eq(blobAt(seen, j), dir)) { fail(m, concat("workspace 成员重复：", raw)); return; }
+            j = j + 1;
+        }
+        char[] mf = join(dir, "kerf.json");
+        if (!isFile(mf)) { fail(m, concat("成员清单缺失：", mf)); return; }
+        if (dirs.length() > 0) dirs.ch('\0');
+        dirs.add(dir);
+        i = i + 1;
+    }
+    m.hasWorkspace = true;
+    m.memberCount = n;
+    m.memberDirs = copyOf(dirs.value());
+}
+
 private void parsePackage(Doc& doc, s32 r, Manifest& m) {
     s32 pkg = doc.child(r, "package");
-    if (pkg < 0) { fail(m, "缺少字段：package"); return; }
+    if (pkg < 0) {
+        if (m.hasWorkspace) {
+            m.name = copyOf(baseOf(m.root));
+            return;
+        }
+        fail(m, "缺少字段：package");
+        return;
+    }
     if (!doc.isObject(pkg)) { fail(m, "字段 package 不是对象"); return; }
     if (!keysAllowed(doc, pkg, "name\0version\0edition\0license", m, "package")) return;
     s32 nm = doc.child(pkg, "name");
@@ -216,7 +267,11 @@ private void parseTargetsInto(Doc& doc, s32 arr, char[] kindName, Manifest& m, b
 
 private void parseTargetsRoot(Doc& doc, s32 r, Manifest& m) {
     s32 targets = doc.child(r, "targets");
-    if (targets < 0) { fail(m, "缺少字段：targets"); return; }
+    if (targets < 0) {
+        if (m.hasWorkspace) return;
+        fail(m, "缺少字段：targets");
+        return;
+    }
     if (!doc.isObject(targets)) { fail(m, "字段 targets 不是对象"); return; }
     if (!keysAllowed(doc, targets, "bin\0lib", m, "targets")) return;
     s32 bin = doc.child(targets, "bin");
@@ -298,7 +353,7 @@ private void validateTargets(Manifest& m) {
         }
         i = i + 1;
     }
-    if (m.binCount == 0 && m.libCount == 0) fail(m, "没有任何目标（targets.bin 与 targets.lib 均为空）");
+    if (m.binCount == 0 && m.libCount == 0 && !m.hasWorkspace) fail(m, "没有任何目标（targets.bin 与 targets.lib 均为空）");
 }
 
 public void loadInto(char[] pathIn, Manifest& m) {
@@ -319,11 +374,13 @@ public void loadInto(char[] pathIn, Manifest& m) {
         failAt(m, m.path, "清单根节点不是对象");
         return;
     }
-    if (!keysAllowed(doc, r, "schema\0package\0build\0targets\0dependencies", m, "清单")) return;
+    if (!keysAllowed(doc, r, "schema\0package\0build\0targets\0dependencies\0workspace", m, "清单")) return;
     s32 schemaNode = doc.child(r, "schema");
     if (schemaNode < 0) { fail(m, "缺少字段：schema"); return; }
     s32 schema = doc.integer(schemaNode, 0);
     if (schema != 1) { fail(m, concat("清单 schema 不支持：", numStr((s64)schema))); return; }
+    parseWorkspace(doc, r, m);
+    if (!m.ok) return;
     parsePackage(doc, r, m);
     if (!m.ok) return;
     parseBuild(doc, r, m);

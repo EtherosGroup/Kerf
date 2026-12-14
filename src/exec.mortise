@@ -69,14 +69,14 @@ public s32 runPlan(Plan& p, s32 jobs, SignalFd& stopFd) {
             if (p.json) {
                 Text jev = new Text(128);
                 jev.add("{\"event\":\"unit-start\",\"unit\":");
-                jsonString(jev, p.units[i].name);
+                jsonString(jev, unitLabel(p, i));
                 jev.add("}");
                 println(jev.value());
             }
             if (!p.quiet) {
                 Text line = new Text(256);
                 line.add("编译 ");
-                line.add(p.units[i].name);
+                line.add(unitLabel(p, i));
                 if (p.verbose) {
                     line.add("  ");
                     line.add(p.units[i].cmdline);
@@ -132,7 +132,7 @@ public s32 runPlan(Plan& p, s32 jobs, SignalFd& stopFd) {
                         if (p.json) {
                             Text jev = new Text(128);
                             jev.add("{\"event\":\"unit-finish\",\"unit\":");
-                            jsonString(jev, p.units[k].name);
+                            jsonString(jev, unitLabel(p, k));
                             jev.add(exited(st[0]) && exitCode(st[0]) == 0 ? ",\"ok\":true}" : ",\"ok\":false}");
                             println(jev.value());
                         }
@@ -166,7 +166,7 @@ public void reportFailures(Plan& p) {
     while (i < p.count) {
         if (p.units[i].result != 0) {
             print("错误：编译失败：");
-            println(p.units[i].name);
+            println(unitLabel(p, i));
             char[] err = readText(p.units[i].errLog);
             if (err != null && len(err) > 0) {
                 print(err);

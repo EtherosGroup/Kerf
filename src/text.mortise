@@ -219,6 +219,19 @@ public char[] stem(char[] p) {
     return slice(p, 0, (usize)dot);
 }
 
+/* 相对 root 的路径；root 之外原样返回 */
+public char[] relPath(char[] root, char[] path) {
+    char[] r = clean(root);
+    usize n = len(r);
+    if (eq(r, "/")) {
+        if (startsWith(path, "/")) return slice(path, 1, len(path));
+        return path;
+    }
+    if (eq(r, path)) return ".";
+    if (len(path) > n && startsWith(path, r) && path[n] == '/') return slice(path, n + 1, len(path));
+    return path;
+}
+
 /* 绝对化并按 '.' / '..' 归约（不访问文件系统） */
 public char[] normalize(char[] p) {
     char[] abs = p;
