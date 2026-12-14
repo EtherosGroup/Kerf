@@ -465,6 +465,69 @@ expect_has "test 报出用例名" "tests/fail" ../tfail.txt
 expect_has "test 报出期望退出码" "退出码 3" ../tfail.txt
 cd ..
 
+# ---- 三级依赖链：base(lib) ← mid(lib) ← app(bin) ----
+mkdir -p chain/base/src chain/mid/src chain/app/src
+cat > chain/base/kerf.json <<'EOF'
+{
+  "schema": 1,
+  "package": { "name": "kbase", "version": "0.1.0" },
+  "targets": { "lib": [ { "name": "kbase", "sources": ["src/base.mortise"] } ] },
+  "dependencies": {}
+}
+EOF
+cat > chain/base/src/base.mortise <<'EOF'
+package kbase;
+
+namespace blib;
+
+public char[] fromBase() { return "来自 base"; }
+EOF
+cat > chain/mid/kerf.json <<'EOF'
+{
+  "schema": 1,
+  "package": { "name": "kmid", "version": "0.1.0" },
+  "targets": { "lib": [ { "name": "kmid", "sources": ["src/mid.mortise"] } ] },
+  "dependencies": { "kbase": { "path": "../base" } }
+}
+EOF
+cat > chain/mid/src/mid.mortise <<'EOF'
+package kmid;
+
+namespace mlib;
+
+import kbase.blib::*;
+
+public char[] fromMid() { return fromBase(); }
+EOF
+cat > chain/app/kerf.json <<'EOF'
+{
+  "schema": 1,
+  "package": { "name": "kapp", "version": "0.1.0" },
+  "targets": { "bin": [ { "name": "kapp", "sources": ["src/main.mortise"] } ] },
+  "dependencies": { "kmid": { "path": "../mid" } }
+}
+EOF
+cat > chain/app/src/main.mortise <<'EOF'
+package kapp;
+
+namespace main;
+
+import kmid.mlib::*;
+import mortise.io.stdio::*;
+
+s32 main(char** args) {
+    println(fromMid());
+    return 0;
+}
+EOF
+cd chain/app
+"$KERF" build > ../../chain-build.txt 2>&1
+expect_exit "三级依赖链 build 退出码 0" 0 $?
+"$KERF" run > ../../chain-run.txt 2>&1
+expect_exit "三级依赖链 run 退出码 0" 0 $?
+expect_has "三级依赖链输出" "来自 base" ../../chain-run.txt
+cd ../..
+
 # ---- 用法错误 ----
 "$KERF" unknown > unknown.txt 2>&1
 expect_exit "未知命令退出码 2" 2 $?

@@ -25,6 +25,12 @@ public class Graph {
     public Graph() {
         usize cap = 64;
         this.deps = new Manifest[cap];
+        /* 数组元素统一在这里构造：loadInto(&deps[i]) 依赖元素已初始化 */
+        usize k = 0;
+        while (k < cap) {
+            this.deps[k] = new Manifest();
+            k = k + 1;
+        }
         this.count = 0;
         this.depSources = "";
         this.names = "";
@@ -149,7 +155,6 @@ private void visitDeps(Manifest& m, Graph& g, LoadState& ld, s32 depth) {
             if (g.count >= 64) {
                 failLoad(ld, "依赖数量超过上限");
             } else {
-                g.deps[g.count] = new Manifest();
                 loadInto(mf, &g.deps[g.count]);
                 Manifest& d = g.deps[g.count];
                 if (!d.ok) {
@@ -164,10 +169,11 @@ private void visitDeps(Manifest& m, Graph& g, LoadState& ld, s32 depth) {
                     ld.addName(concat(concat(name, "|"), mf));
                     ld.addVisited(mf);
                     ld.addSource(d.libSrc);
+                    /* 先占位再递归：子依赖写入下一个槽，不覆盖本槽 */
+                    g.count = g.count + 1;
                     ld.pushStack(mf);
                     visitDeps(d, g, ld, depth + 1);
                     ld.popStack();
-                    g.count = g.count + 1;
                 }
             }
         }
@@ -175,16 +181,15 @@ private void visitDeps(Manifest& m, Graph& g, LoadState& ld, s32 depth) {
     }
 }
 
-public Graph loadGraph(Manifest& root) {
-    Graph g = new Graph();
+/* 原地填充：返回类实例再赋给字段会悬垂，调用方自带 Graph 实例 */
+public void fillGraph(Manifest& root, Graph& out) {
     LoadState ld = new LoadState();
     ld.pushStack(root.path);
-    visitDeps(root, g, ld, 0);
-    g.ok = ld.ok;
-    g.error = copyOf(ld.error);
-    g.names = copyOf(ld.names.value());
-    g.depSources = copyOf(ld.sources.value());
-    return g;
+    visitDeps(root, out, ld, 0);
+    out.ok = ld.ok;
+    out.error = copyOf(ld.error);
+    out.names = copyOf(ld.names.value());
+    out.depSources = copyOf(ld.sources.value());
 }
 
 /* ---- import 扫描 ---- */
@@ -245,10 +250,12 @@ public char[] missingImports(Manifest& root, Graph& g, char[] importPaths) {
     while (i < n) {
         char[] p = blobAt(importPaths, i);
         bool known = startsWith(p, "mortise.");
-        if (!known) known = underPackage(p, root.name);
+        char[] pkgName = copyOf(root.name);
+        if (!known) known = underPackage(p, pkgName);
         usize k = 0;
         while (!known && k < g.count) {
-            if (underPackage(p, g.deps[k].name)) known = true;
+            char[] depName = copyOf(g.deps[k].name);
+            if (underPackage(p, depName)) known = true;
             k = k + 1;
         }
         if (!known) {

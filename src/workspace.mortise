@@ -83,13 +83,13 @@ public Workspace loadWorkspace(Manifest& root, Cli& c) {
         Member& mem = ws.members[i];
         mem.dir = copyOf(dir);
         mem.path = copyOf(relPath(root.root, dir));
-        mem.manifest = load(mf);
+        loadInto(mf, &mem.manifest);
         if (!mem.manifest.ok) {
             ws.failWith("成员清单", concat(concat(mf, "："), mem.manifest.error), 2);
         } else if (mem.manifest.hasWorkspace) {
             ws.failWith("成员为 workspace 根", mem.path, 2);
         } else {
-            mem.graph = loadGraph(&mem.manifest);
+            fillGraph(&mem.manifest, &mem.graph);
             if (!mem.graph.ok) {
                 ws.failWith("成员依赖", concat(concat(mem.path, "："), mem.graph.error), 3);
             } else {

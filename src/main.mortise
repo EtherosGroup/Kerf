@@ -139,11 +139,11 @@ s32 cmdInit(Cli& c) {
 
 s32 loadProject(Cli& c, Project& out) {
     char[] mf = manifestPathOf(c);
-    out.manifest = load(mf);
+    loadInto(mf, &out.manifest);
     if (!out.manifest.ok) return fail("清单", out.manifest.error, 2);
     if (out.manifest.hasWorkspace) return 0;
     if (!packageSelected(c, out.manifest.name)) return fail("包未选中", out.manifest.name, 2);
-    out.graph = loadGraph(&out.manifest);
+    fillGraph(&out.manifest, &out.graph);
     if (!out.graph.ok) return fail("依赖", out.graph.error, 3);
     char[] imps = imports(allSources(&out.manifest));
     char[] missing = missingImports(&out.manifest, &out.graph, imps);
@@ -251,7 +251,8 @@ s32 lockCheck(Cli& c, LockState& ls) {
 /* 单包构建：清单在子命令入口已加载 */
 s32 buildPackage(Manifest& root, Cli& c, SignalFd& sig) {
     if (!packageSelected(c, root.name)) return fail("包未选中", root.name, 2);
-    Graph g = loadGraph(&root);
+    Graph g = new Graph();
+    fillGraph(&root, &g);
     if (!g.ok) return fail("依赖", g.error, 3);
     char[] imps = imports(allSources(&root));
     char[] missing = missingImports(&root, &g, imps);
@@ -544,7 +545,8 @@ s32 cmdDoctor(Cli& c) {
     } else {
         println(concat("构建目录 ", buildDir));
     }
-    Graph g = loadGraph(&m);
+    Graph g = new Graph();
+    fillGraph(&m, &g);
     if (!g.ok) {
         println(concat("错误：依赖：", g.error));
         problems = problems + 1;
