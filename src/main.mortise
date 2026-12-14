@@ -19,6 +19,7 @@ import kerf.diag::*;
 import kerf.cli::*;
 import mortise.lang.system::*;
 import mortise.lang.process::*;
+import mortise.lang.signals::*;
 import mortise.io.fs::*;
 import mortise.io.stdio::*;
 
@@ -201,7 +202,7 @@ s32 cmdCheck(Cli& c) {
     return 0;
 }
 
-s32 cmdBuild(Cli& c) {
+s32 cmdBuild(Cli& c, SignalFd& sig) {
     Project pr = new Project();
     s32 code = loadProject(c, pr);
     if (code != 0) return code;
@@ -215,7 +216,12 @@ s32 cmdBuild(Cli& c) {
         if (c.json) println("{\"event\":\"finished\",\"ok\":false}");
         return 1;
     }
-    s32 failed = runPlan(p, jobsOf(c));
+    s32 failed = runPlan(p, jobsOf(c), sig);
+    if (p.interrupted) {
+        unlockBuild(p.root);
+        println("中断");
+        return 130;
+    }
     if (failed != 0) reportFailures(p);
     if (failed == 0) {
         usize i = 0;
@@ -248,8 +254,8 @@ s32 cmdBuild(Cli& c) {
     return 0;
 }
 
-s32 cmdRun(Cli& c) {
-    s32 rc = cmdBuild(c);
+s32 cmdRun(Cli& c, SignalFd& sig) {
+    s32 rc = cmdBuild(c, sig);
     if (rc != 0) return rc;
     Project pr = new Project();
     s32 code = loadProject(c, pr);
@@ -263,7 +269,19 @@ s32 cmdRun(Cli& c) {
     s32[1] st = new s32[1];
     s32 pid = spawn(exe, argv, p.root, -1, -1);
     if (pid <= 0) return fail("无法启动", exe, 1);
-    if (wait(pid, st) != 0) return fail("等待子进程", exe, 1);
+    while (true) {
+        s32 pr = poll(pid, st);
+        if (pr == 1) break;
+        if (pr < 0) return fail("等待子进程", exe, 1);
+        s32 sg = sig.take();
+        if (sg == SIGINT() || sg == SIGTERM()) {
+            killGroup(pid, SIGINT());
+            while (poll(pid, st) == 0) sys::sleepMs(2);
+            println("中断");
+            return 130;
+        }
+        sys::sleepMs(2);
+    }
     if (!exited(st[0])) return 128 + termSig(st[0]);
     return exitCode(st[0]);
 }
@@ -457,6 +475,11 @@ s32 cmdAdd(Cli& c) {
 }
 
 s32 main(char** args) {
+    SigSet stopSet = new SigSet();
+    stopSet.add(SIGINT());
+    stopSet.add(SIGTERM());
+    stopSet.block();
+    SignalFd sig = new SignalFd(stopSet);
     Cli c = parse(args);
     if (!c.ok) return fail("参数", c.error, 2);
     if (c.help) {
@@ -482,9 +505,9 @@ s32 main(char** args) {
     }
     if (eq(cmd, "new")) return cmdNew(c);
     if (eq(cmd, "init")) return cmdInit(c);
-    if (eq(cmd, "build")) return cmdBuild(c);
+    if (eq(cmd, "build")) return cmdBuild(c, sig);
     if (eq(cmd, "check")) return cmdCheck(c);
-    if (eq(cmd, "run")) return cmdRun(c);
+    if (eq(cmd, "run")) return cmdRun(c, sig);
     if (eq(cmd, "clean")) return cmdClean(c);
     if (eq(cmd, "doctor")) return cmdDoctor(c);
     if (eq(cmd, "metadata")) return cmdMetadata(c);

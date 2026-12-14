@@ -84,6 +84,7 @@ public class Plan {
     public bool verbose;
     public bool quiet;
     public s32 timeoutMs;
+    public bool interrupted;
     public char[] error;
     public bool ok;
 
@@ -110,6 +111,7 @@ public class Plan {
         this.verbose = false;
         this.quiet = false;
         this.timeoutMs = 900000;
+        this.interrupted = false;
         this.error = "";
         this.ok = true;
     }

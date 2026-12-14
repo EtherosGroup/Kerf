@@ -14,6 +14,7 @@ import kerf.text::*;
 import kerf.fsutil::*;
 import kerf.plan::*;
 import mortise.lang.system::*;
+import mortise.lang.signals::*;
 import mortise.lang.process::*;
 import mortise.io.fs::*;
 import mortise.io.stdio::*;
@@ -49,7 +50,7 @@ public void unlockBuild(char[] root) {
 }
 
 /* 跑完计划；返回失败单元数 */
-public s32 runPlan(Plan& p, s32 jobs) {
+public s32 runPlan(Plan& p, s32 jobs, SignalFd& stopFd) {
     if (jobs < 1) jobs = 1;
     usize total = p.count;
     usize done = 0;
@@ -64,6 +65,13 @@ public s32 runPlan(Plan& p, s32 jobs) {
             if (!p.units[i].dirty) {
                 done = done + 1;
                 continue;
+            }
+            if (p.json) {
+                Text jev = new Text(128);
+                jev.add("{\"event\":\"unit-start\",\"unit\":");
+                jsonString(jev, p.units[i].name);
+                jev.add("}");
+                println(jev.value());
             }
             if (!p.quiet) {
                 Text line = new Text(256);
@@ -102,6 +110,15 @@ public s32 runPlan(Plan& p, s32 jobs) {
             p.units[i].startedAt = nowMonoMs();
             running = running + 1;
         }
+        s32 sig = stopFd.take();
+        if (sig == SIGINT() || sig == SIGTERM()) {
+            p.interrupted = true;
+            usize r = 0;
+            while (r < total) {
+                if (p.units[r].started && !p.units[r].done) killGroup(p.units[r].pid, SIGINT());
+                r = r + 1;
+            }
+        }
         if (running > 0) {
             usize k = 0;
             while (k < total) {
@@ -112,6 +129,13 @@ public s32 runPlan(Plan& p, s32 jobs) {
                         p.units[k].status = st[0];
                         running = running - 1;
                         done = done + 1;
+                        if (p.json) {
+                            Text jev = new Text(128);
+                            jev.add("{\"event\":\"unit-finish\",\"unit\":");
+                            jsonString(jev, p.units[k].name);
+                            jev.add(exited(st[0]) && exitCode(st[0]) == 0 ? ",\"ok\":true}" : ",\"ok\":false}");
+                            println(jev.value());
+                        }
                         if (exited(st[0]) && exitCode(st[0]) == 0) {
                             p.units[k].result = 0;
                         } else {

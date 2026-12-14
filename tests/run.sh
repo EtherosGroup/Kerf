@@ -75,6 +75,11 @@ expect_has "check 通过" "检查通过" ../check.txt
 "$KERF" metadata > ../meta.txt 2>&1
 expect_exit "metadata 退出码 0" 0 $?
 expect_has "metadata 格式" "kerf-metadata/1" ../meta.txt
+"$KERF" clean > /dev/null 2>&1
+"$KERF" build --json > ../jsonbuild.txt 2>&1
+expect_exit "--json build 退出码 0" 0 $?
+expect_has "--json 单元开始" "unit-start" ../jsonbuild.txt
+expect_has "--json 结束事件" "finished" ../jsonbuild.txt
 "$KERF" doctor > ../doctor.txt 2>&1
 expect_exit "doctor 退出码 0" 0 $?
 expect_has "doctor 通过" "检查通过" ../doctor.txt
