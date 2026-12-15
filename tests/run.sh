@@ -714,6 +714,28 @@ expect_exit "构建目录不可写退出码 2" 2 $?
 expect_has "构建目录不可写报错" "构建目录不可写" ../badb.txt
 cd ..
 
+# ---- profiles：清单覆盖与未知名字 ----
+mkdir -p prof/src
+cat > prof/kerf.json <<'EOF'
+{
+  "schema": 1,
+  "package": { "name": "prof", "version": "0.1.0" },
+  "build": { "target": "host", "gc": true, "warnings": false },
+  "profiles": { "size": { "opt": true, "debug": false, "boundsCheck": false } },
+  "targets": { "bin": [ { "name": "prof", "sources": ["src/main.mortise"] } ] },
+  "dependencies": {}
+}
+EOF
+printf 'package prof;\nnamespace main;\ns32 main() { return 0; }\n' > prof/src/main.mortise
+cd prof
+"$KERF" build --profile size > ../prof.txt 2>&1
+expect_exit "profile size 构建退出码 0" 0 $?
+[ -x build/kerf/size/host/prof ] && ok "profile size 产物目录" || bad "profile size 产物缺失"
+"$KERF" build --profile nope > ../profbad.txt 2>&1
+expect_exit "未知 profile 退出码 2" 2 $?
+expect_has "未知 profile 报错" "未知 profile" ../profbad.txt
+cd ..
+
 # ---- 用法错误 ----
 "$KERF" unknown > unknown.txt 2>&1
 expect_exit "未知命令退出码 2" 2 $?

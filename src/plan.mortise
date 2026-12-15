@@ -403,6 +403,26 @@ private void fillPlan(Plan& p, Manifest& root, Graph& g, Cli& c, ToolchainInfo& 
         p.debug = false;
         p.boundsCheck = false;
     }
+    /* 清单 profiles 覆盖：同名 profile 在内置规则之后叠加；dev/release 之外的未知名字报错 */
+    bool profHit = false;
+    usize pi = 0;
+    while (pi < root.profCount) {
+        if (eq(blobAt(root.profNames, pi), p.profile)) {
+            p.opt = root.profOpt[pi];
+            p.gc = root.profGc[pi];
+            p.debug = root.profDebug[pi];
+            p.boundsCheck = root.profBc[pi];
+            p.warnings = root.profWarn[pi];
+            profHit = true;
+            break;
+        }
+        pi = pi + 1;
+    }
+    if (!profHit && !eq(p.profile, "dev") && !eq(p.profile, "release")) {
+        p.ok = false;
+        p.error = concat("未知 profile：", p.profile);
+        return;
+    }
     p.json = c.json;
     p.verbose = c.verbose;
     p.quiet = c.quiet;

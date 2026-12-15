@@ -47,6 +47,13 @@ public class Manifest {
     public char[] depSpecs;      /* 来源描述：path，或 git<TAB>地址<TAB>形式<TAB>引用值 */
     public usize depCount;
     public bool hasWorkspace;  /* 根清单是否带 workspace */
+    public char[] profNames;   /* profiles 键，\0 分隔 */
+    public bool[] profOpt;
+    public bool[] profGc;
+    public bool[] profDebug;
+    public bool[] profBc;
+    public bool[] profWarn;
+    public usize profCount;
     public char[] memberDirs;  /* 成员目录绝对路径，'\0' 分隔 */
     public usize memberCount;
     public bool ok;
@@ -82,6 +89,13 @@ public class Manifest {
         this.depSpecs = "";
         this.depCount = zero;
         this.hasWorkspace = false;
+        this.profNames = "";
+        this.profCount = zero;
+        this.profOpt = new bool[cap];
+        this.profGc = new bool[cap];
+        this.profDebug = new bool[cap];
+        this.profBc = new bool[cap];
+        this.profWarn = new bool[cap];
         this.memberDirs = "";
         this.memberCount = zero;
         this.ok = true;
@@ -434,6 +448,34 @@ public char[] depUrl(char[] spec) { return specField(spec, 1); }
 public char[] depRefKind(char[] spec) { return specField(spec, 2); }
 public char[] depRefValue(char[] spec) { return specField(spec, 3); }
 
+/* profiles：名字 → 码生选项覆盖；未写的项沿用 build 默认 */
+private void parseProfiles(Doc& doc, s32 r, Manifest& m) {
+    s32 profs = doc.child(r, "profiles");
+    if (profs < 0) return;
+    if (!doc.isObject(profs)) { fail(m, "字段 profiles 不是对象"); return; }
+    usize n = doc.count(profs);
+    if (n > 16) { fail(m, "profiles 数量过多"); return; }
+    Text names = new Text(64);
+    usize i = 0;
+    while (i < n) {
+        char[] nm = doc.keyAt(profs, i);
+        if (nm == null || len(nm) == 0) { fail(m, "profile 名为空"); return; }
+        s32 pv = doc.memberAt(profs, i);
+        if (pv < 0 || !doc.isObject(pv)) { fail(m, concat("profile 不是对象：", nm)); return; }
+        if (!keysAllowed(doc, pv, "opt\0gc\0debug\0boundsCheck\0warnings", m, concat("profiles.", nm))) return;
+        m.profOpt[i] = doc.boolean(doc.child(pv, "opt"), m.opt);
+        m.profGc[i] = doc.boolean(doc.child(pv, "gc"), m.gc);
+        m.profDebug[i] = doc.boolean(doc.child(pv, "debug"), m.debug);
+        m.profBc[i] = doc.boolean(doc.child(pv, "boundsCheck"), m.boundsCheck);
+        m.profWarn[i] = doc.boolean(doc.child(pv, "warnings"), m.warnings);
+        if (names.length() > 0) names.ch('\0');
+        names.add(nm);
+        i = i + 1;
+    }
+    m.profCount = n;
+    m.profNames = names.value();
+}
+
 /* 源文件存在性 + main 约束 */
 private void validateTargets(Manifest& m) {
     usize i = 0;
@@ -491,7 +533,7 @@ public void loadInto(char[] pathIn, Manifest& m) {
         failAt(m, m.path, "清单根节点不是对象");
         return;
     }
-    if (!keysAllowed(doc, r, "schema\0package\0build\0targets\0dependencies\0workspace", m, "清单")) return;
+    if (!keysAllowed(doc, r, "schema\0package\0build\0targets\0dependencies\0workspace\0profiles", m, "清单")) return;
     s32 schemaNode = doc.child(r, "schema");
     if (schemaNode < 0) { fail(m, "缺少字段：schema"); return; }
     s32 schema = doc.integer(schemaNode, 0);
@@ -505,6 +547,8 @@ public void loadInto(char[] pathIn, Manifest& m) {
     parseTargetsRoot(doc, r, m);
     if (!m.ok) return;
     parseDependencies(doc, r, m);
+    if (!m.ok) return;
+    parseProfiles(doc, r, m);
     if (!m.ok) return;
     validateTargets(m);
 }

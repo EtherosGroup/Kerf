@@ -31,7 +31,7 @@ Mortise 项目的构建驱动：清单解析、依赖图、并行调用 `mortise
 | `kerf vendor` | 依赖源码树复制到 `vendor/<名称>/`，清单条目改写为 path |
 | `kerf add <依赖> --path <目录>` | 写入 path 依赖 |
 
-全局选项：`--manifest-path` `-j <并发>` `-p <包|成员>` `--target <host|tenon>` `--profile <dev|release>` `--locked` `--json` `--verbose` `--quiet`
+全局选项：`--manifest-path` `-j <并发>` `-p <包|成员>` `--target <host|tenon>` `--profile <dev|release|清单 profiles 键>` `--locked` `--json` `--verbose` `--quiet`
 
 退出码：0 成功 / 1 构建失败 / 2 用法或清单错误 / 3 依赖解析错误
 
@@ -63,6 +63,16 @@ git 依赖（`rev` / `branch` / `tag` 三选一，缺省取远端默认分支；
 }
 ```
 
+profiles（码生选项覆盖；未写的项沿用 `build`；内置 `dev` 与 `release`，同名键覆盖内置）：
+
+```json
+{
+  "profiles": {
+    "size": { "opt": true, "debug": false, "boundsCheck": false }
+  }
+}
+```
+
 workspace 根：
 
 ```json
@@ -80,6 +90,7 @@ workspace 根：
 - git 依赖取用到 `<包根>/build/kerf/git/<名称>-<短 rev>/`，目录内 `.kerf-rev` 记录完整修订；`<名称>.index` 记录地址与引用，命中即复用（离线可用）
 - 依赖包不得含 bin 目标；依赖环、包名冲突都是依赖解析错误
 - 缺省值集中在 `src/manifest.mortise`：target=host、opt=true、gc=true、debug/boundsCheck/warnings=false
+- `profiles` 的键是 `--profile` 可用值；`dev` / `release` 之外的名字必须在此声明，未知名字报 `错误：构建：未知 profile：<值>`（退出码 2）
 - `workspace.members` 是相对根清单目录的成员目录，每项含自己的 `kerf.json`
 - workspace 根可以没有 `package` 与 `targets`；有 `targets` 时也不参与构建
 - 成员不能是 workspace 根；成员之间仍用 `dependencies` 的 path 依赖
@@ -203,5 +214,5 @@ tests/run.sh      端到端回归
 ## 回归
 
 ```sh
-./tests/run.sh     # 123 条端到端断言（含 git 依赖、vendor、依赖树与 why）
+./tests/run.sh     # 127 条端到端断言（含 git 依赖、vendor、依赖树与 why）
 ```
