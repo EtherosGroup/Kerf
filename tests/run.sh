@@ -186,6 +186,15 @@ expect_has "tree --json 格式" "kerf-tree/1" ../../tree.json
 "$KERF" why greet.lib --json > ../../why.json 2>&1
 expect_exit "why --json 退出码 0" 0 $?
 expect_has "why --json 格式" "kerf-why/1" ../../why.json
+"$KERF" toolchain > ../../tc.txt 2>&1
+expect_exit "toolchain 退出码 0" 0 $?
+expect_has "toolchain 输出 mortisec" "^mortisec " ../../tc.txt
+expect_has "toolchain 输出哈希" "^工具链哈希 " ../../tc.txt
+"$KERF" toolchain --json > ../../tc.json 2>&1
+expect_has "toolchain --json 格式" "kerf-toolchain/1" ../../tc.json
+KERF_MORTISEC=/nope/mortisec "$KERF" toolchain > ../../tcbad.txt 2>&1
+expect_exit "工具链缺失退出码 2" 2 $?
+expect_has "工具链缺失报错" "找不到 mortisec" ../../tcbad.txt
 "$KERF" why nosuch.x > ../../whymiss.txt 2>&1
 expect_exit "why 未命中退出码 3" 3 $?
 expect_has "why 未命中报错" "未声明的依赖" ../../whymiss.txt

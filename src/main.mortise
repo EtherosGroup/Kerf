@@ -723,6 +723,64 @@ s32 cmdTask(Cli& c) {
     return exitCode(st[0]);
 }
 
+/* toolchain：打印解析后的工具链（路径、版本块、哈希），--json 供脚本消费 */
+s32 cmdToolchain(Cli& c) {
+    Project pr = new Project();
+    s32 code = loadProject(c, pr);
+    if (code != 0) return code;
+    ToolchainInfo tc = probeToolchain(pr.manifest.root);
+    if (!tc.ok) return fail("工具链", tc.error, 2);
+    if (c.json) {
+        Text t = new Text(1024);
+        t.add("{\"format\":\"kerf-toolchain/1\",\"mortisec\":");
+        jsonString(&t, tc.mortisec);
+        t.add(",\"stdlib\":");
+        jsonString(&t, tc.stdlib);
+        t.add(",\"version\":");
+        jsonString(&t, tc.version);
+        t.add(",\"hash\":");
+        jsonString(&t, tc.hash);
+        t.add(",\"stdlibHash\":");
+        jsonString(&t, tc.stdlibHash);
+        t.add("}");
+        println(t.value());
+        return 0;
+    }
+    println(concat("mortisec ", tc.mortisec));
+    printIndented(tc.version);
+    println(concat("工具链哈希 ", head12(tc.hash)));
+    println(concat("标准库 ", tc.stdlib));
+    println(concat("标准库哈希 ", head12(tc.stdlibHash)));
+    return 0;
+}
+
+/* 版本块逐行缩进两格输出 */
+private void printIndented(char[] text) {
+    Text line = new Text(128);
+    usize i = 0;
+    usize n = len(text);
+    while (i < n) {
+        char ch = text[i];
+        if (ch == 10) {
+            if (line.length() > 0) { println(concat("  ", line.value())); }
+            line = new Text(128);
+        } else {
+            line.ch(ch);
+        }
+        i = i + 1;
+    }
+    if (line.length() > 0) { println(concat("  ", line.value())); }
+}
+
+/* 哈希前 12 位 */
+private char[] head12(char[] s) {
+    if (s == null) { return ""; }
+    Text t = new Text(16);
+    usize i = 0;
+    while (i < 12 && i < len(s)) { t.ch(s[i]); i = i + 1; }
+    return t.value();
+}
+
 s32 cmdMetadata(Cli& c) {
     Manifest root = load(manifestPathOf(c));
     if (!root.ok) return fail("清单", root.error, 2);
@@ -913,6 +971,7 @@ s32 main(char** args) {
     if (eq(cmd, "tree")) return cmdTree(c);
     if (eq(cmd, "why")) return cmdWhy(c);
     if (eq(cmd, "task")) return cmdTask(c);
+    if (eq(cmd, "toolchain")) return cmdToolchain(c);
     if (eq(cmd, "vendor")) return cmdVendor(c);
     if (eq(cmd, "add")) return cmdAdd(c);
     return fail("未知命令", cmd, 2);

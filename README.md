@@ -29,6 +29,7 @@ Mortise 项目的构建驱动：清单解析、依赖图、并行调用 `mortise
 | `kerf tree` | 输出依赖树（包名 + 版本，重复出现的依赖标 `*`）；workspace 根逐成员打印；`--json` 输出 `kerf-tree/1`（完整展开） |
 | `kerf why <导入路径>` | 查 import 的提供方（含传递依赖）；未命中退出码 3；`--json` 输出 `kerf-why/1` |
 | `kerf task <名> [参数...]` | 执行清单 `tasks` 声明的可执行文件（`bin` 相对包根 + `args` 数组，不经 shell）；`--` 之后追加参数；退出码透传（信号 128+signo） |
+| `kerf toolchain` | 打印解析后的工具链：mortisec 路径、版本块（版本/abi/commit/target）、工具链哈希、标准库路径与哈希；`--json` 输出 `kerf-toolchain/1` |
 | `kerf vendor` | 依赖源码树复制到 `vendor/<名称>/`，清单条目改写为 path |
 | `kerf add <依赖> --path <目录>` | 写入 path 依赖 |
 
@@ -226,5 +227,5 @@ tests/run.sh      端到端回归
 ## 回归
 
 ```sh
-./tests/run.sh     # 137 条端到端断言（含 git 依赖、vendor、依赖树与 why）
+./tests/run.sh     # 143 条端到端断言（含 git 依赖、vendor、依赖树与 why）
 ```
