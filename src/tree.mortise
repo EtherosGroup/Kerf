@@ -85,15 +85,19 @@ private void addEntry(Text& seen, char[] item) {
 
 /* import 路径的提供方：找到时打印并返回 0，未找到返回 1 */
 public s32 why(Manifest& root, char[] importPath) {
+    return whyRun(root, importPath, false);
+}
+
+private s32 whyRun(Manifest& root, char[] importPath, bool js) {
     if (underPkg(importPath, root.name)) {
-        report(importPath, root.name, root.root);
+        report(importPath, root.name, root.root, js);
         return 0;
     }
     Text seen = new Text(256);
-    return whyDeps(root, importPath, seen);
+    return whyDeps(root, importPath, seen, js);
 }
 
-private s32 whyDeps(Manifest& m, char[] importPath, Text& seen) {
+private s32 whyDeps(Manifest& m, char[] importPath, Text& seen, bool js) {
     usize n = m.depCount;
     usize i = 0;
     while (i < n) {
@@ -103,10 +107,10 @@ private s32 whyDeps(Manifest& m, char[] importPath, Text& seen) {
         if (d.ok && !hasEntry(seen.value(), mf)) {
             addEntry(seen, mf);
             if (underPkg(importPath, d.name)) {
-                report(importPath, d.name, d.root);
+                report(importPath, d.name, d.root, js);
                 return 0;
             }
-            if (whyDeps(d, importPath, seen) == 0) return 0;
+            if (whyDeps(d, importPath, seen, js) == 0) return 0;
         }
         i = i + 1;
     }
@@ -122,13 +126,67 @@ private bool underPkg(char[] importPath, char[] pkg) {
     return importPath[len(pkg)] == '.';
 }
 
-private void report(char[] importPath, char[] pkg, char[] dir) {
+private void report(char[] importPath, char[] pkg, char[] dir, bool js) {
     Text t = new Text(256);
-    t.add(importPath);
-    t.add(" 由 ");
-    t.add(pkg);
-    t.add(" 提供（");
-    t.add(dir);
-    t.add("）");
+    if (js) {
+        t.add("{\"format\":\"kerf-why/1\",\"import\":");
+        jsonString(&t, importPath);
+        t.add(",\"provider\":");
+        jsonString(&t, pkg);
+        t.add(",\"root\":");
+        jsonString(&t, dir);
+        t.add("}");
+    } else {
+        t.add(importPath);
+        t.add(" 由 ");
+        t.add(pkg);
+        t.add(" 提供（");
+        t.add(dir);
+        t.add("）");
+    }
     println(t.value());
+}
+
+/* JSON 形式：{ "format": "kerf-tree/1", "root": {...} }；workspace 根用 "members" 数组 */
+public void dumpJson(Manifest& root) {
+    Text t = new Text(1024);
+    t.add("{\"format\":\"kerf-tree/1\"");
+    if (root.hasWorkspace) {
+        t.add(",\"members\":[");
+        usize i = 0;
+        while (i < root.memberCount) {
+            if (i > 0) t.ch(',');
+            Manifest m = load(join(blobAt(root.memberDirs, i), "kerf.json"));
+            treeJson(&t, &m);
+            i = i + 1;
+        }
+        t.add("]");
+    } else {
+        t.add(",\"root\":");
+        treeJson(&t, &root);
+    }
+    t.add("}");
+    println(t.value());
+}
+
+private void treeJson(Text& t, Manifest& m) {
+    t.add("{\"name\":");
+    jsonString(&t, m.name);
+    t.add(",\"version\":");
+    jsonString(&t, m.version);
+    t.add(",\"dependencies\":[");
+    usize n = m.depCount;
+    usize i = 0;
+    while (i < n) {
+        if (i > 0) t.ch(',');
+        Manifest d = load(join(blobAt(m.depPaths, i), "kerf.json"));
+        treeJson(&t, &d);
+        i = i + 1;
+    }
+    t.add("]}");
+}
+
+/* JSON 形式：{ "format": "kerf-why/1", "import": ..., "provider": ..., "root": ... } */
+public s32 whyJson(Manifest& root, char[] importPath) {
+    return whyRun(root, importPath, true);
 }

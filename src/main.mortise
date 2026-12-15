@@ -660,7 +660,7 @@ s32 cmdTree(Cli& c) {
     Project pr = new Project();
     s32 code = loadProject(c, pr);
     if (code != 0) return code;
-    tree::dump(&pr.manifest);
+    if (c.json) { tree::dumpJson(&pr.manifest); } else { tree::dump(&pr.manifest); }
     return 0;
 }
 
@@ -674,7 +674,9 @@ s32 cmdWhy(Cli& c) {
     s32 code = loadProject(c, pr);
     if (code != 0) return code;
     char[] p = blobAt(c.values, 0);
-    if (tree::why(&pr.manifest, p) == 0) return 0;
+    s32 hit = 0;
+    if (c.json) { hit = tree::whyJson(&pr.manifest, p); } else { hit = tree::why(&pr.manifest, p); }
+    if (hit == 0) return 0;
     return fail("未声明的依赖", p, 3);
 }
 
