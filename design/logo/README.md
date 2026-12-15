@@ -33,9 +33,13 @@
 | `kerf-logo-logotype.png` | 1240×590 | 同上，栅格化 |
 | `kerf-logo-logotype-320.png` | 320 宽 | 小尺寸验证用 |
 | `kerf-logo-logotype-mono.png` | 1240×590 | 单色版 |
+| `kerf-social-preview-light.png` | 1280×640 | GitHub social preview，白底 |
+| `kerf-social-preview-dark.png` | 1280×640 | GitHub social preview，深底（楔臂与文字改用米白） |
 | `README.md` | — | 本文件 |
 
 PNG 由 SVG 用 cairosvg 按目标尺寸直接栅格化，不经过缩放
+
+social preview：1280×640，标志居中、两侧留白；深色版把楔臂与文字改成米白 `#F2EDE6`、木条提亮为 `#C9873F`，背景 `#23282F`
 
 ## 几何（图标）
 
