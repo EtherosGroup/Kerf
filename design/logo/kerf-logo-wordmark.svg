@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1240" height="416" viewBox="0 0 1240 416" role="img" aria-labelledby="kerf-title">
+  <title id="kerf-title">Kerf</title>
+  <g transform="translate(-69.07 -41.76) scale(0.48780)">
+    <path fill="#B06A24" d="M240 184h152v656H240z"/>
+    <path fill="#3E4750" d="M784 184L414 400.1L414 623.9L784 840L784 712L441.6 512L784 312Z"/>
+  </g>
+  <text x="376" y="368" fill="#3E4750" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', 'Noto Sans', Arial, sans-serif" font-size="414" font-weight="700" letter-spacing="-4">kerf</text>
+</svg>
