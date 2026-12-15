@@ -664,6 +664,20 @@ s32 cmdTree(Cli& c) {
     return 0;
 }
 
+s32 cmdWhy(Cli& c) {
+    usize n = valueCount(c);
+    if (n != 1) {
+        println("错误：用法：kerf why <导入路径>");
+        return 2;
+    }
+    Project pr = new Project();
+    s32 code = loadProject(c, pr);
+    if (code != 0) return code;
+    char[] p = blobAt(c.values, 0);
+    if (tree::why(&pr.manifest, p) == 0) return 0;
+    return fail("未声明的依赖", p, 3);
+}
+
 s32 cmdMetadata(Cli& c) {
     Manifest root = load(manifestPathOf(c));
     if (!root.ok) return fail("清单", root.error, 2);
@@ -852,6 +866,7 @@ s32 main(char** args) {
     if (eq(cmd, "doctor")) return cmdDoctor(c);
     if (eq(cmd, "metadata")) return cmdMetadata(c);
     if (eq(cmd, "tree")) return cmdTree(c);
+    if (eq(cmd, "why")) return cmdWhy(c);
     if (eq(cmd, "vendor")) return cmdVendor(c);
     if (eq(cmd, "add")) return cmdAdd(c);
     return fail("未知命令", cmd, 2);

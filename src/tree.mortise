@@ -82,3 +82,53 @@ private void addEntry(Text& seen, char[] item) {
     if (seen.length() > 0) seen.ch('\0');
     seen.add(item);
 }
+
+/* import 路径的提供方：找到时打印并返回 0，未找到返回 1 */
+public s32 why(Manifest& root, char[] importPath) {
+    if (underPkg(importPath, root.name)) {
+        report(importPath, root.name, root.root);
+        return 0;
+    }
+    Text seen = new Text(256);
+    return whyDeps(root, importPath, seen);
+}
+
+private s32 whyDeps(Manifest& m, char[] importPath, Text& seen) {
+    usize n = m.depCount;
+    usize i = 0;
+    while (i < n) {
+        char[] dir = blobAt(m.depPaths, i);
+        char[] mf = join(dir, "kerf.json");
+        Manifest d = load(mf);
+        if (d.ok && !hasEntry(seen.value(), mf)) {
+            addEntry(seen, mf);
+            if (underPkg(importPath, d.name)) {
+                report(importPath, d.name, d.root);
+                return 0;
+            }
+            if (whyDeps(d, importPath, seen) == 0) return 0;
+        }
+        i = i + 1;
+    }
+    return 1;
+}
+
+/* importPath 是否落在包名之下（相等或以 "包名." 开头） */
+private bool underPkg(char[] importPath, char[] pkg) {
+    if (len(pkg) == 0) return false;
+    if (eq(importPath, pkg)) return true;
+    if (!startsWith(importPath, pkg)) return false;
+    if (len(importPath) <= len(pkg)) return false;
+    return importPath[len(pkg)] == '.';
+}
+
+private void report(char[] importPath, char[] pkg, char[] dir) {
+    Text t = new Text(256);
+    t.add(importPath);
+    t.add(" 由 ");
+    t.add(pkg);
+    t.add(" 提供（");
+    t.add(dir);
+    t.add("）");
+    println(t.value());
+}

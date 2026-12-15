@@ -175,6 +175,14 @@ expect_has "add 写入清单" "greet" kerf.json
 "$KERF" tree > ../../tree.txt 2>&1
 expect_exit "tree 退出码 0" 0 $?
 expect_has "tree 输出依赖名与版本" "greet 0.1.0" ../../tree.txt
+
+# why：导入提供方
+"$KERF" why greet.lib > ../../why.txt 2>&1
+expect_exit "why 退出码 0" 0 $?
+expect_has "why 输出提供方" "greet" ../../why.txt
+"$KERF" why nosuch.x > ../../whymiss.txt 2>&1
+expect_exit "why 未命中退出码 3" 3 $?
+expect_has "why 未命中报错" "未声明的依赖" ../../whymiss.txt
 cd ../..
 
 # ---- 未声明依赖 ----
