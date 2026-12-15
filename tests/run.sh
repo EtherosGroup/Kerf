@@ -170,6 +170,11 @@ expect_has "依赖项目输出" "来自依赖" ../../dep.txt
 "$KERF" add greet --path ../greet > ../../add.txt 2>&1
 expect_exit "add 退出码 0" 0 $?
 expect_has "add 写入清单" "greet" kerf.json
+
+# tree：依赖树
+"$KERF" tree > ../../tree.txt 2>&1
+expect_exit "tree 退出码 0" 0 $?
+expect_has "tree 输出依赖名与版本" "greet 0.1.0" ../../tree.txt
 cd ../..
 
 # ---- 未声明依赖 ----
@@ -486,6 +491,11 @@ if [ -e build/kerf/tool ]; then bad "workspace -p 构建了非选中成员"; els
 "$KERF" build -p nope > ../wsbad.txt 2>&1
 expect_exit "workspace 未知成员退出码 2" 2 $?
 expect_has "workspace 未知成员报错" "未知成员" ../wsbad.txt
+
+# workspace 根的 tree：逐成员
+"$KERF" tree > ../wstree.txt 2>&1
+expect_exit "workspace tree 退出码 0" 0 $?
+expect_has "workspace tree 列出成员" "wsapp 0.1.0" ../wstree.txt
 cp Kerf.lock ../lock-base.json
 printf '\n/* 源摘要变化 */\n' >> app/src/main.mortise
 "$KERF" metadata > ../wsmeta2.txt 2>&1

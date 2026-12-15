@@ -32,6 +32,7 @@
           "src/exec.mortise",
           "src/diag.mortise",
           "src/tcase.mortise",
+          "src/tree.mortise",
           "src/gitdep.mortise",
           "src/vendor.mortise"
         ]

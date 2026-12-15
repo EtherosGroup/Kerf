@@ -1,0 +1,84 @@
+/*
+ * kerf.tree —— 依赖树输出
+ *
+ * 根清单 → 逐层 path 依赖；已出现过的清单只打印一次并标 *
+ * 版本取自各依赖清单；清单打不开时只打印名字
+ */
+
+package kerf;
+
+namespace tree;
+
+import kerf.text::*;
+import kerf.fsutil::*;
+import kerf.manifest::*;
+import mortise.io.stdio::*;
+
+/* 打印包依赖树；workspace 根逐个成员打印 */
+public void dump(Manifest& root) {
+    Text seen = new Text(256);
+    Text prefix = new Text(32);
+    if (len(root.name) > 0) {
+        Text line = new Text(128);
+        line.add(root.name);
+        if (!eq(root.version, "0.0.0")) {
+            line.add(" ");
+            line.add(root.version);
+        }
+        println(line.value());
+        printDeps(root, prefix, seen);
+    }
+    usize i = 0;
+    while (i < root.memberCount) {
+        char[] dir = blobAt(root.memberDirs, i);
+        Manifest m = load(join(dir, "kerf.json"));
+        dump(&m);
+        i = i + 1;
+    }
+}
+
+private void printDeps(Manifest& m, Text& prefix, Text& seen) {
+    usize n = m.depCount;
+    usize i = 0;
+    while (i < n) {
+        char[] nm = blobAt(m.depNames, i);
+        char[] dir = blobAt(m.depPaths, i);
+        char[] mf = join(dir, "kerf.json");
+        bool last = i == n - 1;
+        Text line = new Text(256);
+        line.add(prefix.value());
+        line.add(last ? "└─ " : "├─ ");
+        line.add(nm);
+        Manifest d = load(mf);
+        if (d.ok && !eq(d.version, "0.0.0")) {
+            line.add(" ");
+            line.add(d.version);
+        }
+        bool seenBefore = hasEntry(seen.value(), mf);
+        if (seenBefore) line.add(" *");
+        println(line.value());
+        if (d.ok && !seenBefore) {
+            addEntry(seen, mf);
+            Text child = new Text(64);
+            child.add(prefix.value());
+            child.add(last ? "   " : "│  ");
+            printDeps(d, child, seen);
+        }
+        i = i + 1;
+    }
+}
+
+private bool hasEntry(char[] blob, char[] item) {
+    usize n = blobCount(blob);
+    usize i = 0;
+    while (i < n) {
+        if (eq(blobAt(blob, i), item)) return true;
+        i = i + 1;
+    }
+    return false;
+}
+
+private void addEntry(Text& seen, char[] item) {
+    if (seen.length() > 0) seen.ch('\0');
+    seen.add(item);
+}

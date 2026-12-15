@@ -26,6 +26,7 @@ Mortise 项目的构建驱动：清单解析、依赖图、并行调用 `mortise
 | `kerf clean` | 删除 build/kerf |
 | `kerf doctor` | 检查清单、工具链、标准库、构建目录、依赖 |
 | `kerf metadata` | 输出项目图 JSON（`kerf-metadata/1`），含锁状态 |
+| `kerf tree` | 输出依赖树（包名 + 版本，重复出现的依赖标 `*`）；workspace 根逐成员打印 |
 | `kerf vendor` | 依赖源码树复制到 `vendor/<名称>/`，清单条目改写为 path |
 | `kerf add <依赖> --path <目录>` | 写入 path 依赖 |
 
@@ -182,7 +183,7 @@ tests/run.sh      端到端回归
 
 ## 限制（v0.2）
 
-- workspace 根只支持 `build` / `metadata` / `doctor` / `clean`；`check` / `test` / `run` 在根上直接报错，需进成员目录
+- workspace 根只支持 `build` / `metadata` / `tree` / `doctor` / `clean`；`check` / `test` / `run` 在根上直接报错，需进成员目录
 - workspace 根的 `targets` 不参与构建
 - 成员清单必须全部可加载；`-p` 只影响编译范围，不影响校验范围
 - 锁文件记录工具链、标准库、成员集合与源摘要；target / profile / 码生选项不参与
@@ -201,5 +202,5 @@ tests/run.sh      端到端回归
 ## 回归
 
 ```sh
-./tests/run.sh     # 113 条端到端断言（含 git 依赖与 vendor）
+./tests/run.sh     # 117 条端到端断言（含 git 依赖、vendor 与依赖树）
 ```
