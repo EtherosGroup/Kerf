@@ -1,4 +1,4 @@
-<p align="center"><img src="design/logo/kerf-logo-256.png" width="96" alt="Kerf"></p>
+<p align="center"><img src="design/logo/kerf-logo-logotype.png" width="320" alt="Kerf"></p>
 
 # Kerf
 
