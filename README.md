@@ -1,3 +1,5 @@
+<p align="center"><img src="design/logo/kerf-logo-256.png" width="96" alt="Kerf"></p>
+
 # Kerf
 
 Mortise 项目的构建驱动：清单解析、依赖图、并行调用 `mortisec`、指纹增量、workspace、锁文件、诊断渲染
@@ -206,6 +208,7 @@ src/exec.mortise  任务调度与构建锁
 src/diag.mortise  诊断渲染
 src/tcase.mortise 测试用例发现、编译、运行与比对
 tests/run.sh      端到端回归
+design/logo/      标志、字标与 social preview（见 design/logo/README.md）
 ```
 
 ## 限制（v0.2）
@@ -231,3 +234,14 @@ tests/run.sh      端到端回归
 ```sh
 ./tests/run.sh     # 144 条端到端断言（含 git 依赖、vendor、依赖树与 why）
 ```
+
+## 标志
+
+`design/logo/` 下有图标（1024 / 256 / 32 / 单色 / SVG）、字标（图标当 K + `erf`，P052 Bold 转曲）与 GitHub social preview（浅色 / 深色，1280×640），说明见 `design/logo/README.md`
+
+| 用途 | 文件 |
+| --- | --- |
+| README / 文档 | `design/logo/kerf-logo-256.png` |
+| favicon | `design/logo/kerf-logo-32.png` |
+| 字标 | `design/logo/kerf-logo-logotype.png`（1240×590） |
+| GitHub social preview | `design/logo/kerf-social-preview-light.png` 或 `-dark.png`（1280×640） |
