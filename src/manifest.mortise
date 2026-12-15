@@ -47,6 +47,11 @@ public class Manifest {
     public char[] depSpecs;      /* 来源描述：path，或 git<TAB>地址<TAB>形式<TAB>引用值 */
     public usize depCount;
     public bool hasWorkspace;  /* 根清单是否带 workspace */
+    public char[] taskNames;   /* tasks 键，\0 分隔 */
+    public usize[] taskArgvStart;
+    public usize[] taskArgvEnd;
+    public char[] taskArgv;
+    public usize taskCount;
     public char[] profNames;   /* profiles 键，\0 分隔 */
     public bool[] profOpt;
     public bool[] profGc;
@@ -89,6 +94,11 @@ public class Manifest {
         this.depSpecs = "";
         this.depCount = zero;
         this.hasWorkspace = false;
+        this.taskNames = "";
+        this.taskCount = zero;
+        this.taskArgvStart = new usize[cap];
+        this.taskArgvEnd = new usize[cap];
+        this.taskArgv = "";
         this.profNames = "";
         this.profCount = zero;
         this.profOpt = new bool[cap];
@@ -476,6 +486,52 @@ private void parseProfiles(Doc& doc, s32 r, Manifest& m) {
     m.profNames = names.value();
 }
 
+/* tasks：名字 → 可执行文件 + 参数数组（不经 shell） */
+private void parseTasks(Doc& doc, s32 r, Manifest& m) {
+    s32 ts = doc.child(r, "tasks");
+    if (ts < 0) return;
+    if (!doc.isObject(ts)) { fail(m, "字段 tasks 不是对象"); return; }
+    usize n = doc.count(ts);
+    if (n > 16) { fail(m, "tasks 数量过多"); return; }
+    Text names = new Text(64);
+    Text argv = new Text(256);
+    usize i = 0;
+    while (i < n) {
+        char[] nm = doc.keyAt(ts, i);
+        if (nm == null || len(nm) == 0) { fail(m, "task 名为空"); return; }
+        s32 tv = doc.memberAt(ts, i);
+        if (tv < 0 || !doc.isObject(tv)) { fail(m, concat("task 不是对象：", nm)); return; }
+        if (!keysAllowed(doc, tv, "bin\0args", m, concat("tasks.", nm))) return;
+        s32 bv = doc.child(tv, "bin");
+        if (bv < 0 || !doc.isString(bv)) { fail(m, concat("task 缺少 bin：", nm)); return; }
+        char[] bin = doc.str(bv);
+        if (bin == null || len(bin) == 0) { fail(m, concat("task 的 bin 为空：", nm)); return; }
+        if (argv.length() > 0) argv.ch('\0');
+        m.taskArgvStart[i] = argv.length();
+        argv.add(bin);
+        s32 av = doc.child(tv, "args");
+        if (av >= 0) {
+            if (!doc.isArray(av)) { fail(m, concat("task 的 args 不是数组：", nm)); return; }
+            usize an = doc.count(av);
+            usize k = 0;
+            while (k < an) {
+                s32 ev = doc.at(av, k);
+                if (ev < 0 || !doc.isString(ev) || doc.str(ev) == null) { fail(m, concat("task 的 args 含空项：", nm)); return; }
+                argv.ch('\0');
+                argv.add(doc.str(ev));
+                k = k + 1;
+            }
+        }
+        m.taskArgvEnd[i] = argv.length();
+        if (names.length() > 0) names.ch('\0');
+        names.add(nm);
+        i = i + 1;
+    }
+    m.taskCount = n;
+    m.taskNames = names.value();
+    m.taskArgv = argv.value();
+}
+
 /* 源文件存在性 + main 约束 */
 private void validateTargets(Manifest& m) {
     usize i = 0;
@@ -533,7 +589,7 @@ public void loadInto(char[] pathIn, Manifest& m) {
         failAt(m, m.path, "清单根节点不是对象");
         return;
     }
-    if (!keysAllowed(doc, r, "schema\0package\0build\0targets\0dependencies\0workspace\0profiles", m, "清单")) return;
+    if (!keysAllowed(doc, r, "schema\0package\0build\0targets\0dependencies\0workspace\0profiles\0tasks", m, "清单")) return;
     s32 schemaNode = doc.child(r, "schema");
     if (schemaNode < 0) { fail(m, "缺少字段：schema"); return; }
     s32 schema = doc.integer(schemaNode, 0);
@@ -549,6 +605,8 @@ public void loadInto(char[] pathIn, Manifest& m) {
     parseDependencies(doc, r, m);
     if (!m.ok) return;
     parseProfiles(doc, r, m);
+    if (!m.ok) return;
+    parseTasks(doc, r, m);
     if (!m.ok) return;
     validateTargets(m);
 }

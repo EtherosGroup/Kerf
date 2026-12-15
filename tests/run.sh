@@ -742,6 +742,31 @@ expect_exit "未知 profile 退出码 2" 2 $?
 expect_has "未知 profile 报错" "未知 profile" ../profbad.txt
 cd ..
 
+# ---- tasks：可执行文件 + 参数数组，不经 shell ----
+mkdir -p taskp/src taskp/tools
+cat > taskp/kerf.json <<'EOF'
+{
+  "schema": 1,
+  "package": { "name": "taskp", "version": "0.1.0" },
+  "tasks": { "hello": { "bin": "tools/hello.sh", "args": ["a b", "$HOME"] } },
+  "targets": { "bin": [ { "name": "taskp", "sources": ["src/main.mortise"] } ] },
+  "dependencies": {}
+}
+EOF
+printf '#!/bin/sh\nprintf "%%s\\n" "$#" "$1" "$2" "$3"\nexit 7\n' > taskp/tools/hello.sh
+chmod +x taskp/tools/hello.sh
+printf 'package taskp;\nnamespace main;\ns32 main() { return 0; }\n' > taskp/src/main.mortise
+cd taskp
+"$KERF" task hello -- z > ../task.txt 2>&1
+expect_exit "task 退出码透传" 7 $?
+expect_has "task 参数数组不经 shell" '^a b$' ../task.txt
+expect_has "task 参数不展开变量" '^\$HOME$' ../task.txt
+expect_has "task 透传 -- 之后的参数" '^z$' ../task.txt
+"$KERF" task nope > ../taskbad.txt 2>&1
+expect_exit "未知任务退出码 2" 2 $?
+expect_has "未知任务报错" "未知任务" ../taskbad.txt
+cd ..
+
 # ---- 用法错误 ----
 "$KERF" unknown > unknown.txt 2>&1
 expect_exit "未知命令退出码 2" 2 $?

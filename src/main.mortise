@@ -680,6 +680,49 @@ s32 cmdWhy(Cli& c) {
     return fail("未声明的依赖", p, 3);
 }
 
+/* tasks：按清单声明的可执行文件与参数数组直接执行，不经 shell */
+s32 cmdTask(Cli& c) {
+    usize n = valueCount(c);
+    if (n < 1) {
+        println("错误：用法：kerf task <名> [参数...]");
+        return 2;
+    }
+    Project pr = new Project();
+    s32 code = loadProject(c, pr);
+    if (code != 0) return code;
+    char[] nm = blobAt(c.values, 0);
+    s32 ti = -1;
+    usize k = 0;
+    while (k < pr.manifest.taskCount) {
+        if (eq(blobAt(pr.manifest.taskNames, k), nm)) { ti = (s32)k; break; }
+        k = k + 1;
+    }
+    if (ti < 0) return fail("未知任务", nm, 2);
+    usize start = pr.manifest.taskArgvStart[ti];
+    usize end = pr.manifest.taskArgvEnd[ti];
+    Text raw = new Text(256);
+    usize x = start;
+    while (x < end) { raw.ch(pr.manifest.taskArgv[x]); x = x + 1; }
+    char[] declared = raw.value();
+    char[] bin = blobAt(declared, 0);
+    char[] binPath = "";
+    if (startsWith(bin, "/")) { binPath = copyOf(bin); } else { binPath = join(pr.manifest.root, bin); }
+    Text argv = new Text(256);
+    /* argv 块不含程序名：process::run 用 path 充当 argv[0] */
+    usize argc = blobCount(declared);
+    usize j = 1;
+    while (j < argc) { if (argv.length() > 0) argv.ch('\0'); argv.add(blobAt(declared, j)); j = j + 1; }
+    /* 透传参数取自 -- 之后（c.runArgs） */
+    usize e = 0;
+    usize en = blobCount(c.runArgs);
+    while (e < en) { if (argv.length() > 0) argv.ch('\0'); argv.add(blobAt(c.runArgs, e)); e = e + 1; }
+    s32[] st = new s32[1];
+    s32 run = process::run(binPath, argv.value(), pr.manifest.root, st);
+    if (run < 0) return fail("任务启动失败", blobAt(declared, 0), 2);
+    if (!exited(st[0])) return 128 + termSig(st[0]);
+    return exitCode(st[0]);
+}
+
 s32 cmdMetadata(Cli& c) {
     Manifest root = load(manifestPathOf(c));
     if (!root.ok) return fail("清单", root.error, 2);
@@ -869,6 +912,7 @@ s32 main(char** args) {
     if (eq(cmd, "metadata")) return cmdMetadata(c);
     if (eq(cmd, "tree")) return cmdTree(c);
     if (eq(cmd, "why")) return cmdWhy(c);
+    if (eq(cmd, "task")) return cmdTask(c);
     if (eq(cmd, "vendor")) return cmdVendor(c);
     if (eq(cmd, "add")) return cmdAdd(c);
     return fail("未知命令", cmd, 2);

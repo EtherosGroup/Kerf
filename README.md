@@ -28,6 +28,7 @@ Mortise 项目的构建驱动：清单解析、依赖图、并行调用 `mortise
 | `kerf metadata` | 输出项目图 JSON（`kerf-metadata/1`），含锁状态 |
 | `kerf tree` | 输出依赖树（包名 + 版本，重复出现的依赖标 `*`）；workspace 根逐成员打印；`--json` 输出 `kerf-tree/1`（完整展开） |
 | `kerf why <导入路径>` | 查 import 的提供方（含传递依赖）；未命中退出码 3；`--json` 输出 `kerf-why/1` |
+| `kerf task <名> [参数...]` | 执行清单 `tasks` 声明的可执行文件（`bin` 相对包根 + `args` 数组，不经 shell）；`--` 之后追加参数；退出码透传（信号 128+signo） |
 | `kerf vendor` | 依赖源码树复制到 `vendor/<名称>/`，清单条目改写为 path |
 | `kerf add <依赖> --path <目录>` | 写入 path 依赖 |
 
@@ -63,6 +64,16 @@ git 依赖（`rev` / `branch` / `tag` 三选一，缺省取远端默认分支；
 }
 ```
 
+tasks（名字 → 可执行文件 + 参数数组；路径相对包根；不经 shell）：
+
+```json
+{
+  "tasks": {
+    "lint": { "bin": "tools/lint", "args": ["--check", "src"] }
+  }
+}
+```
+
 profiles（码生选项覆盖；未写的项沿用 `build`；内置 `dev` 与 `release`，同名键覆盖内置）：
 
 ```json
@@ -91,6 +102,7 @@ workspace 根：
 - 依赖包不得含 bin 目标；依赖环、包名冲突都是依赖解析错误
 - 缺省值集中在 `src/manifest.mortise`：target=host、opt=true、gc=true、debug/boundsCheck/warnings=false
 - `profiles` 的键是 `--profile` 可用值；`dev` / `release` 之外的名字必须在此声明，未知名字报 `错误：构建：未知 profile：<值>`（退出码 2）
+- `tasks` 的 `bin` 必填且非空，`args` 可省略；未知任务报 `错误：未知任务：<值>`（退出码 2），参数不展开、不经 shell
 - `workspace.members` 是相对根清单目录的成员目录，每项含自己的 `kerf.json`
 - workspace 根可以没有 `package` 与 `targets`；有 `targets` 时也不参与构建
 - 成员不能是 workspace 根；成员之间仍用 `dependencies` 的 path 依赖
@@ -214,5 +226,5 @@ tests/run.sh      端到端回归
 ## 回归
 
 ```sh
-./tests/run.sh     # 131 条端到端断言（含 git 依赖、vendor、依赖树与 why）
+./tests/run.sh     # 137 条端到端断言（含 git 依赖、vendor、依赖树与 why）
 ```
