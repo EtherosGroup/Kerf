@@ -1,5 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-labelledby="kerf-title">
-  <title id="kerf-title">Kerf</title>
-  <path fill="#B06A24" d="M240 184h152v656H240z"/>
-  <path fill="#3E4750" d="M784 184L414 400.1L414 623.9L784 840L784 712L441.6 512L784 312Z"/>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-labelledby="kerf-title"><title id="kerf-title">Kerf</title><path fill="#B06A24" d="M240.0 184.0h152.0V448.98L309.00 512.00L392.0 575.02V840.0h-152.0Z"/><path fill="#3E4750" d="M784.0 184.0L352.0 512.0L784.0 840.0L784.0 714.44L517.37 512.0L784.0 309.56Z"/></svg>
