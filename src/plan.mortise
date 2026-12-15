@@ -423,6 +423,22 @@ private void fillPlan(Plan& p, Manifest& root, Graph& g, Cli& c, ToolchainInfo& 
     mkdirAll(p.buildDir);
     mkdirAll(p.logDir);
     mkdirAll(p.tmpDir);
+    /* 目录建不出来时提前报错：否则下游 spawn 只会给出 -ENOTDIR 这类费解错误 */
+    if (!isDir(p.buildDir)) {
+        p.ok = false;
+        p.error = concat("构建目录不可写：", p.buildDir);
+        return;
+    }
+    if (!isDir(p.logDir)) {
+        p.ok = false;
+        p.error = concat("日志目录不可写：", p.logDir);
+        return;
+    }
+    if (!isDir(p.tmpDir)) {
+        p.ok = false;
+        p.error = concat("临时目录不可写：", p.tmpDir);
+        return;
+    }
     usize n = root.binCount;
     usize made = 0;
     usize k = 0;

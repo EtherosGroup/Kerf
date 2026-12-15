@@ -696,6 +696,24 @@ expect_exit "三级依赖链 run 退出码 0" 0 $?
 expect_has "三级依赖链输出" "来自 base" ../../chain-run.txt
 cd ../..
 
+# ---- 构建目录被占用：build 是文件 ----
+mkdir -p badb/src
+cat > badb/kerf.json <<'EOF'
+{
+  "schema": 1,
+  "package": { "name": "badb", "version": "0.1.0" },
+  "targets": { "bin": [ { "name": "badb", "sources": ["src/main.mortise"] } ] },
+  "dependencies": {}
+}
+EOF
+printf 'package badb;\nnamespace main;\ns32 main() { return 0; }\n' > badb/src/main.mortise
+touch badb/build
+cd badb
+"$KERF" build > ../badb.txt 2>&1
+expect_exit "构建目录不可写退出码 2" 2 $?
+expect_has "构建目录不可写报错" "构建目录不可写" ../badb.txt
+cd ..
+
 # ---- 用法错误 ----
 "$KERF" unknown > unknown.txt 2>&1
 expect_exit "未知命令退出码 2" 2 $?

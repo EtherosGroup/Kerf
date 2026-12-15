@@ -203,5 +203,5 @@ tests/run.sh      端到端回归
 ## 回归
 
 ```sh
-./tests/run.sh     # 121 条端到端断言（含 git 依赖、vendor、依赖树与 why）
+./tests/run.sh     # 123 条端到端断言（含 git 依赖、vendor、依赖树与 why）
 ```
