@@ -61,6 +61,7 @@ cd hello
 expect_exit "build 退出码 0" 0 $?
 [ -x build/kerf/dev/host/hello ] && ok "build 产出 ELF" || bad "build 未产出 ELF"
 [ -f Kerf.lock ] && ok "build 生成锁文件" || bad "build 未生成锁文件"
+[ -f build/kerf/dev/host/hash.txt ] && ok "build 写入哈希缓存" || bad "build 未写入哈希缓存"
 "$KERF" run > ../run.txt 2>&1
 expect_exit "run 退出码 0" 0 $?
 expect_has "run 输出" "hello from hello" ../run.txt

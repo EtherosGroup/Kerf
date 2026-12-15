@@ -18,6 +18,7 @@ import kerf.manifest::*;
 import kerf.graph::*;
 import kerf.cli::*;
 import kerf.jdoc::*;
+import kerf.hashcache::*;
 import mortise.lang.system::*;
 import mortise.lang.process::*;
 import mortise.io.fs::*;
@@ -86,6 +87,7 @@ public class Plan {
     public bool verbose;
     public bool quiet;
     public s32 timeoutMs;
+    public Cache hcache;       /* 文件哈希缓存（mtime + 大小） */
     public bool interrupted;
     public char[] error;
     public bool ok;
@@ -103,6 +105,7 @@ public class Plan {
         this.tmpDir = "";
         this.target = "host";
         this.profile = "dev";
+        this.hcache = new Cache();
         this.toolchainText = "";
         this.toolchainHash = "";
         this.stdlibHash = "";
@@ -323,7 +326,7 @@ public char[] unitFingerprint(Plan& p, Unit& u) {
     usize i = 0;
     while (i < n) {
         char[] f = blobAt(sorted, i);
-        char[] h = hashFile(f);
+        char[] h = hashcache::hashCached(&p.hcache, f);
         t.add(f);
         t.ch('\n');
         if (h == null) t.add("missing"); else t.add(h);
@@ -443,6 +446,7 @@ private void fillPlan(Plan& p, Manifest& root, Graph& g, Cli& c, ToolchainInfo& 
     mkdirAll(p.buildDir);
     mkdirAll(p.logDir);
     mkdirAll(p.tmpDir);
+    hashcache::load(&p.hcache, join(p.buildDir, "hash.txt"));
     /* 目录建不出来时提前报错：否则下游 spawn 只会给出 -ENOTDIR 这类费解错误 */
     if (!isDir(p.buildDir)) {
         p.ok = false;
@@ -481,6 +485,7 @@ private void fillPlan(Plan& p, Manifest& root, Graph& g, Cli& c, ToolchainInfo& 
         k = k + 1;
     }
     p.count = made;
+    hashcache::save(&p.hcache);
 }
 
 /* 单元显示名：workspace 模式带成员前缀 */

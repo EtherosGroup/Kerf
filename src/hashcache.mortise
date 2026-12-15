@@ -1,0 +1,146 @@
+/*
+ * kerf.hashcache —— 文件内容哈希缓存
+ *
+ * 键 = 路径 + mtime(ms) + 大小；命中直接用旧哈希，避免每次构建重读全部源文件
+ * 表按行存：路径 \t mtime \t 大小 \t 哈希，行间以 NUL 分隔
+ */
+
+package kerf;
+
+namespace hashcache;
+
+import kerf.text::*;
+import kerf.fsutil::*;
+import mortise.io.fs::*;
+import mortise.io.stdio::*;
+
+public class Cache {
+    public char[] path;
+    public Text body;
+    public bool dirty;
+
+    public Cache() {
+        this.path = "";
+        this.body = new Text(2048);
+        this.dirty = false;
+    }
+}
+
+/* 读入缓存文件；不存在时用空表 */
+public void load(Cache& c, char[] path) {
+    c.path = copyOf(path);
+    c.dirty = false;
+    char[] txt = readText(path);
+    if (txt == null) return;
+    if (len(txt) == 0) return;
+    c.body = new Text(len(txt) + 16);
+    c.body.add(txt);
+}
+
+/* 写回：同路径只保留最后一条 */
+public void save(Cache& c) {
+    if (!c.dirty) return;
+    char[] body = c.body.value();
+    usize n = blobCount(body);
+    Text out = new Text(len(body) + 64);
+    usize i = 0;
+    while (i < n) {
+        char[] line = blobAt(body, i);
+        char[] p = linePath(line);
+        bool later = false;
+        usize j = i + 1;
+        while (j < n) {
+            if (eq(linePath(blobAt(body, j)), p)) {
+                later = true;
+                break;
+            }
+            j = j + 1;
+        }
+        if (!later) {
+            if (out.length() > 0) out.ch('\0');
+            out.add(line);
+        }
+        i = i + 1;
+    }
+    if (writeText(c.path, out.value()) == 0) {
+        c.body = out;
+        c.dirty = false;
+    }
+}
+
+/* 命中返回哈希，否则 null */
+private char[] lookup(Cache& c, char[] path, s64 mtimeMs, usize size) {
+    char[] body = c.body.value();
+    usize n = blobCount(body);
+    usize i = 0;
+    while (i < n) {
+        char[] line = blobAt(body, i);
+        if (eq(linePath(line), path)) {
+            s32 t1 = find(line, "\t");
+            if (t1 >= 0) {
+                s32 t2 = find(slice(line, (usize)(t1 + 1), len(line)), "\t") >= 0 ? (s32)((usize)(t1 + 1) + (usize)find(slice(line, (usize)(t1 + 1), len(line)), "\t")) : -1;
+                if (t2 > t1) {
+                    s64 m = parseNum(slice(line, (usize)(t1 + 1), (usize)t2));
+                    if (m == mtimeMs) {
+                        s32 t3 = find(slice(line, (usize)(t2 + 1), len(line)), "\t") >= 0 ? (s32)((usize)(t2 + 1) + (usize)find(slice(line, (usize)(t2 + 1), len(line)), "\t")) : -1;
+                        if (t3 > t2) {
+                            s64 sz = parseNum(slice(line, (usize)(t2 + 1), (usize)t3));
+                            if (sz == (s64)size) {
+                                return copyOf(slice(line, (usize)(t3 + 1), len(line)));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        i = i + 1;
+    }
+    return null;
+}
+
+/* 取行首字段（第一个制表符之前） */
+private char[] linePath(char[] line) {
+    s32 t = find(line, "\t");
+    if (t < 0) return copyOf(line);
+    return slice(line, 0, (usize)t);
+}
+
+/* 十进制到 s64；空串或非数字返回 -1 */
+private s64 parseNum(char[] s) {
+    usize n = len(s);
+    if (n == 0) return -1;
+    s64 v = 0;
+    usize i = 0;
+    while (i < n) {
+        char c = s[i];
+        if (c < '0' || c > '9') return -1;
+        v = v * 10 + (s64)(c - '0');
+        i = i + 1;
+    }
+    return v;
+}
+
+/* 带缓存的整文件哈希；stat 失败或非普通文件退回直读 */
+public char[] hashCached(Cache& c, char[] path) {
+    Stat st = stat(path);
+    if (st.isFile) {
+        char[] hit = lookup(c, path, st.mtimeMs, st.size);
+        if (hit != null) return hit;
+        char[] h = hashFile(path);
+        if (h != null) {
+            Text line = new Text(256);
+            line.add(path);
+            line.ch('\t');
+            line.add(numStr(st.mtimeMs));
+            line.ch('\t');
+            line.add(numStrU(st.size));
+            line.ch('\t');
+            line.add(h);
+            if (c.body.length() > 0) c.body.ch('\0');
+            c.body.add(line.value());
+            c.dirty = true;
+        }
+        return h;
+    }
+    return hashFile(path);
+}

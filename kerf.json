@@ -33,6 +33,7 @@
           "src/diag.mortise",
           "src/tcase.mortise",
           "src/tree.mortise",
+          "src/hashcache.mortise",
           "src/gitdep.mortise",
           "src/vendor.mortise"
         ]

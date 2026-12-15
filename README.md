@@ -183,6 +183,8 @@ workspace 根：
 
 产物：`build/kerf/<profile>/<target>/<单元>.json` 记录指纹、产物路径与源文件清单；workspace 成员在 `build/kerf/<成员>/` 下；指纹一致且产物存在 → 跳过
 
+源文件哈希缓存：`build/kerf/<profile>/<target>/hash.txt` 按「路径 + mtime(ms) + 大小」记内容 SHA-256，命中时不再重读文件；内容变化（mtime 或大小变）后重新计算
+
 ## 目录
 
 ```
@@ -227,5 +229,5 @@ tests/run.sh      端到端回归
 ## 回归
 
 ```sh
-./tests/run.sh     # 143 条端到端断言（含 git 依赖、vendor、依赖树与 why）
+./tests/run.sh     # 144 条端到端断言（含 git 依赖、vendor、依赖树与 why）
 ```
