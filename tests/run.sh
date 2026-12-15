@@ -791,6 +791,22 @@ if [ -x build/kerf/dev/host/kerf ]; then ok "自举产物存在"; else bad "自�
 if ./build/kerf/dev/host/kerf version > "$WORK/selfver.txt" 2>&1; then ok "自举产物可运行"; else bad "自举产物不可运行"; fi
 cd "$WORK"
 
+# ---- edition：清单传给 mortisec，锁文件记录 ----
+mkdir -p ed/src
+cat > ed/kerf.json <<'EOF'
+{ "schema": 1, "package": { "name": "ed", "version": "0.1.0", "edition": "2026" }, "targets": { "bin": [ { "name": "ed", "sources": ["src/main.mortise"] } ] }, "dependencies": {} }
+EOF
+printf 'package ed;\nnamespace main;\ns32 main() { return 0; }\n' > ed/src/main.mortise
+cd ed
+"$KERF" build > ../ed.txt 2>&1
+expect_exit "edition 构建退出码 0" 0 $?
+expect_has "锁文件记录 edition" '"edition": "2026"' Kerf.lock
+sed -i 's/"edition": "2026"/"edition": "2099"/' kerf.json
+"$KERF" check > ../edbad.txt 2>&1
+expect_exit "未知 edition 退出码 1" 1 $?
+expect_has "未知 edition 报错" "unknown edition '2099'" ../edbad.txt
+cd ..
+
 # ---- 发行包布局：kerf 从自身位置找工具链（环境变量不设） ----
 mkdir -p bundle/bin bundle/lib/kerf/stdlib
 cp "$KERF" bundle/bin/kerf

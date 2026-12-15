@@ -99,6 +99,7 @@ workspace 根：
 规则：
 
 - `schema` 必须是 1；未知字段报错
+- `package.edition` 是语言 edition（缺省 `2026`），构建与检查时传给 `mortisec --edition`；`Kerf.lock` 记录该值，变化视为锁文件过期
 - `targets.bin` 的源文件必须含 `main`；`targets.lib` 不得含 `main`
 - `dependencies` 的键 = 依赖包名，值取 `path` 或 `git` 之一：`path` 是相对当前清单目录的目录；`git` 是仓库地址或本地路径，可带 `rev` / `branch` / `tag`
 - git 依赖取用到 `<包根>/build/kerf/git/<名称>-<短 rev>/`，目录内 `.kerf-rev` 记录完整修订；`<名称>.index` 记录地址与引用，命中即复用（离线可用）
@@ -232,7 +233,7 @@ design/logo/      标志、字标与 social preview（见 design/logo/README.md�
 ## 回归
 
 ```sh
-./tests/run.sh     # 148 条端到端断言（含 git 依赖、vendor、依赖树与 why）
+./tests/run.sh     # 152 条端到端断言（含 git 依赖、vendor、依赖树与 why）
 ```
 
 ## 安装与发行包

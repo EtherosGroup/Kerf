@@ -59,6 +59,7 @@ public class LockState {
     public bool stale;
     public bool toolchainChanged;
     public bool stdlibChanged;
+    public bool editionChanged;
     public bool memberChanged;
     public bool sourceChanged;
     public char[] reason;
@@ -70,6 +71,7 @@ public class LockState {
         this.stale = false;
         this.toolchainChanged = false;
         this.stdlibChanged = false;
+        this.editionChanged = false;
         this.memberChanged = false;
         this.sourceChanged = false;
         this.reason = "";
@@ -109,9 +111,13 @@ private void markInvalid(LockState& st) {
     st.reason = "锁文件损坏";
 }
 
-private char[] joinReasons(bool toolchain, bool stdlib, bool member, bool source) {
+private char[] joinReasons(bool toolchain, bool edition, bool stdlib, bool member, bool source) {
     Text t = new Text(64);
     if (toolchain) t.add("工具链变化");
+    if (edition) {
+        if (t.length() > 0) t.add("与");
+        t.add("语言版本变化");
+    }
     if (stdlib) {
         if (t.length() > 0) t.add("与");
         t.add("标准库变化");
@@ -128,7 +134,7 @@ private char[] joinReasons(bool toolchain, bool stdlib, bool member, bool source
 }
 
 /* 读锁文件并与期望值比较；文件缺失时 exists=false，解析失败时 valid=false */
-public LockState inspectLock(char[] root, char[] version, char[] toolchainHash, char[] stdlibHash, MemberSet& want) {
+public LockState inspectLock(char[] root, char[] version, char[] toolchainHash, char[] stdlibHash, char[] edition, MemberSet& want) {
     LockState st = new LockState();
     st.path = copyOf(join(root, "Kerf.lock"));
     if (!isFile(st.path)) {
@@ -154,7 +160,9 @@ public LockState inspectLock(char[] root, char[] version, char[] toolchainHash, 
                     char[] lh = fieldStr(d, tl, "sha256");
                     s32 sl = d.child(r, "stdlib");
                     char[] sh = fieldStr(d, sl, "sha256");
+                    char[] le = fieldStr(d, r, "edition");
                     st.toolchainChanged = !eq(lv, version) || !eq(lh, toolchainHash);
+                    st.editionChanged = !eq(le, edition);
                     st.stdlibChanged = !eq(sh, stdlibHash);
                     s32 ms = d.child(r, "members");
                     usize n = 0;
@@ -170,8 +178,8 @@ public LockState inspectLock(char[] root, char[] version, char[] toolchainHash, 
                         if (!eq(dig, want.items[i].sourceDigest)) st.sourceChanged = true;
                         i = i + 1;
                     }
-                    st.stale = st.toolchainChanged || st.stdlibChanged || st.memberChanged || st.sourceChanged;
-                    if (st.stale) st.reason = joinReasons(st.toolchainChanged, st.stdlibChanged, st.memberChanged, st.sourceChanged);
+                    st.stale = st.toolchainChanged || st.editionChanged || st.stdlibChanged || st.memberChanged || st.sourceChanged;
+                    if (st.stale) st.reason = joinReasons(st.toolchainChanged, st.editionChanged, st.stdlibChanged, st.memberChanged, st.sourceChanged);
                 }
             }
         }
@@ -186,14 +194,16 @@ public char[] lockStatus(LockState& st) {
     return "match";
 }
 
-public s32 writeLock(char[] root, char[] version, char[] toolchainHash, char[] stdlibPath, char[] stdlibHash, MemberSet& set) {
+public s32 writeLock(char[] root, char[] version, char[] toolchainHash, char[] stdlibPath, char[] stdlibHash, char[] edition, MemberSet& set) {
     Text t = new Text(4096);
     t.add("{\n  \"format\": \"kerf-lock/1\",\n");
     t.add("  \"toolchain\": {\n    \"version\": ");
     jsonString(t, version);
     t.add(",\n    \"sha256\": ");
     jsonString(t, toolchainHash);
-    t.add("\n  },\n  \"stdlib\": {\n    \"path\": ");
+    t.add("\n  },\n  \"edition\": ");
+    jsonString(t, edition);
+    t.add(",\n  \"stdlib\": {\n    \"path\": ");
     jsonString(t, stdlibPath);
     t.add(",\n    \"sha256\": ");
     jsonString(t, stdlibHash);

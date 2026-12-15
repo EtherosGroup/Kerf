@@ -75,6 +75,7 @@ public class Plan {
     public char[] tmpDir;
     public char[] target;
     public char[] profile;
+    public char[] edition;     /* 语言 edition（--edition） */
     public char[] toolchainText;
     public char[] toolchainHash;
     public char[] stdlibHash;
@@ -105,6 +106,7 @@ public class Plan {
         this.tmpDir = "";
         this.target = "host";
         this.profile = "dev";
+        this.edition = "2026";
         this.hcache = new Cache();
         this.toolchainText = "";
         this.toolchainHash = "";
@@ -264,6 +266,8 @@ public ToolchainInfo probeToolchain(char[] root) {
 public char[] buildArgv(Plan& p, Unit& u) {
     Text t = new Text(1024);
     t.add("--elf");
+    t.add("\0--edition\0");
+    t.add(p.edition);
     t.add("\0--stdlib\0");
     t.add(p.stdlib);
     if (!eq(p.target, "host")) {
@@ -292,6 +296,8 @@ public char[] checkArgv(Plan& p, char[] sources) {
     Text t = new Text(1024);
     t.add("--check");
     t.add("\0--diagnostics-json");
+    t.add("\0--edition\0");
+    t.add(p.edition);
     t.add("\0--stdlib\0");
     t.add(p.stdlib);
     if (!eq(p.target, "host")) {
@@ -337,6 +343,8 @@ public char[] unitFingerprint(Plan& p, Unit& u) {
     t.add(p.target);
     t.add("\n");
     t.add(p.profile);
+    t.add("\n");
+    t.add(p.edition);
     t.add("\n");
     t.add(p.opt ? "opt=1" : "opt=0");
     t.add("\n");
@@ -423,6 +431,7 @@ private void fillPlan(Plan& p, Manifest& root, Graph& g, Cli& c, ToolchainInfo& 
     p.label = copyOf(member);
     p.target = len(c.target) > 0 ? copyOf(c.target) : copyOf(root.buildTarget);
     p.profile = len(c.profile) > 0 ? copyOf(c.profile) : "dev";
+    p.edition = copyOf(root.edition);
     p.opt = root.opt;
     p.gc = root.gc;
     p.debug = root.debug;

@@ -160,6 +160,8 @@ public void discoverInto(Manifest& m, Plan& p, Graph& g, CaseSet& set) {
 private char[] buildCompileArgv(Plan& p, char[] testFile, char[] exePath, char[] libSrc, char[] depSrc) {
     Text t = new Text(512);
     t.add("--elf");
+    t.add("\0--edition\0");
+    t.add(p.edition);
     t.add("\0--stdlib\0");
     t.add(p.stdlib);
     if (!eq(p.target, "host")) {

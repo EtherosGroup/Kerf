@@ -231,8 +231,8 @@ void noticeStderr(char[] msg) {
 }
 
 /* 锁文件过期时重写；首次写入不提示，更新提示一行 */
-void updateLockFile(char[] root, ToolchainInfo& tc, MemberSet& set, LockState& ls) {
-    if (writeLock(root, tc.version, tc.hash, tc.stdlib, tc.stdlibHash, set) != 0) {
+void updateLockFile(char[] root, ToolchainInfo& tc, MemberSet& set, LockState& ls, char[] edition) {
+    if (writeLock(root, tc.version, tc.hash, tc.stdlib, tc.stdlibHash, edition, set) != 0) {
         noticeStderr(concat("锁文件写入失败：", join(root, "Kerf.lock")));
         return;
     }
@@ -271,7 +271,7 @@ s32 buildPackage(Manifest& root, Cli& c, SignalFd& sig) {
     if (!p.ok) return fail("构建", p.error, 2);
     MemberSet set = new MemberSet();
     set.add(root.name, root.version, memberSourceDigest(&root, &g));
-    LockState ls = inspectLock(root.root, tc.version, tc.hash, tc.stdlibHash, set);
+    LockState ls = inspectLock(root.root, tc.version, tc.hash, tc.stdlibHash, root.edition, set);
     s32 lc = lockCheck(c, ls);
     if (lc != 0) return lc;
     char[] lockErr = lockBuild(p.root);
@@ -301,7 +301,7 @@ s32 buildPackage(Manifest& root, Cli& c, SignalFd& sig) {
         if (c.json) println("{\"event\":\"finished\",\"ok\":false}");
         return 1;
     }
-    if (!c.locked && (!ls.exists || !ls.valid || ls.stale)) updateLockFile(root.root, tc, set, ls);
+    if (!c.locked && (!ls.exists || !ls.valid || ls.stale)) updateLockFile(root.root, tc, set, ls, root.edition);
     if (c.json) {
         Text t = new Text(256);
         t.add("{\"event\":\"finished\",\"ok\":true,\"units\":");
@@ -334,7 +334,7 @@ s32 buildWorkspace(Manifest& root, Cli& c, SignalFd& sig) {
         set.add(mem.manifest.name, mem.manifest.version, mem.digest);
         i = i + 1;
     }
-    LockState ls = inspectLock(root.root, tc.version, tc.hash, tc.stdlibHash, set);
+    LockState ls = inspectLock(root.root, tc.version, tc.hash, tc.stdlibHash, root.edition, set);
     s32 lc = lockCheck(c, ls);
     if (lc != 0) return lc;
     char[] lockErr = lockBuild(root.root);
@@ -385,7 +385,7 @@ s32 buildWorkspace(Manifest& root, Cli& c, SignalFd& sig) {
         if (c.json) println("{\"event\":\"finished\",\"ok\":false}");
         return 1;
     }
-    if (!c.locked && (!ls.exists || !ls.valid || ls.stale)) updateLockFile(root.root, tc, set, ls);
+    if (!c.locked && (!ls.exists || !ls.valid || ls.stale)) updateLockFile(root.root, tc, set, ls, root.edition);
     if (c.json) {
         Text t = new Text(256);
         t.add("{\"event\":\"finished\",\"ok\":true,\"members\":");
@@ -597,14 +597,14 @@ s32 cmdTest(Cli& c, SignalFd& sig) {
 }
 
 /* 锁状态追加到 metadata JSON；工具链不可用时状态为 unknown */
-void appendLockStatus(Text& t, char[] root, ToolchainInfo& tc, MemberSet& set) {
+void appendLockStatus(Text& t, char[] root, ToolchainInfo& tc, MemberSet& set, char[] edition) {
     t.add(",\"lock\":{\"path\":");
     jsonString(t, join(root, "Kerf.lock"));
     if (!tc.ok) {
         t.add(",\"status\":\"unknown\"}");
         return;
     }
-    LockState ls = inspectLock(root, tc.version, tc.hash, tc.stdlibHash, set);
+    LockState ls = inspectLock(root, tc.version, tc.hash, tc.stdlibHash, edition, set);
     t.add(",\"status\":");
     jsonString(t, lockStatus(ls));
     t.add("}");
@@ -648,7 +648,7 @@ s32 metadataWorkspace(Manifest& root, Cli& c) {
         i = i + 1;
     }
     t.add("]}");
-    appendLockStatus(t, root.root, tc, set);
+    appendLockStatus(t, root.root, tc, set, root.edition);
     t.add("}");
     println(t.value());
     return 0;
@@ -865,7 +865,7 @@ s32 cmdMetadata(Cli& c) {
     ToolchainInfo tc = probeToolchain(m.root);
     MemberSet set = new MemberSet();
     if (tc.ok) set.add(m.name, m.version, memberSourceDigest(&m, &pr.graph));
-    appendLockStatus(t, m.root, tc, set);
+    appendLockStatus(t, m.root, tc, set, m.edition);
     t.add("}");
     println(t.value());
     return 0;
