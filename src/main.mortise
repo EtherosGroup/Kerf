@@ -28,8 +28,6 @@ import mortise.lang.signals::*;
 import mortise.io.fs::*;
 import mortise.io.stdio::*;
 
-char[] KERF_VERSION() { return "0.1.0"; }
-
 s32 fail(char[] what, char[] detail, s32 code) {
     Text t = new Text(256);
     t.add("错误：");

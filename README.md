@@ -232,8 +232,34 @@ design/logo/      标志、字标与 social preview（见 design/logo/README.md�
 ## 回归
 
 ```sh
-./tests/run.sh     # 144 条端到端断言（含 git 依赖、vendor、依赖树与 why）
+./tests/run.sh     # 148 条端到端断言（含 git 依赖、vendor、依赖树与 why）
 ```
+
+## 安装与发行包
+
+发行物由 GitHub Releases 提供：`kerf-<版本>-linux-x86_64.tar.gz`，内含 kerf、mortisec 与标准库，解压即用
+
+```
+kerf-<版本>-linux-x86_64/
+  bin/kerf
+  lib/kerf/mortisec
+  lib/kerf/stdlib/mortise/
+  LICENSE  NOTICE  README.md
+```
+
+工具链查找顺序（mortisec 与标准库各自按同一顺序）：
+
+1. 环境变量 `KERF_MORTISEC` / `KERF_STDLIB`
+2. 可执行文件旁的发行包布局：`bin/kerf` → `../lib/kerf/mortisec`、`../lib/kerf/stdlib/mortise`
+3. `PATH` 中的 `mortisec`；标准库先看 mortisec 同目录的 `stdlib/mortise`，再看 mortise 仓库布局
+4. 开发布局：`../mortise/compiler/build/mortisec` 与 `../mortise/stdlib/mortise`
+
+发布流程：
+
+- 版本号写在 `src/version.mortise`；打 tag `v0.x.y` 并推送，`Release` 工作流检出 Mortise（`MORTISE_REF` 仓库变量，缺省 `master`）、构建 mortisec、跑 `tests/run.sh`、打包并上传 Release 与 `SHA256SUMS`
+- 本地打包：`./scripts/package.sh`（默认取 `../mortise` 的 mortisec 与标准库，输出到 `dist/`）
+
+暂不发布 npm；deb/rpm 由同一发行包派生，后续再加
 
 ## 标志
 

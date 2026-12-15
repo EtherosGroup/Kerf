@@ -35,7 +35,8 @@
           "src/tree.mortise",
           "src/hashcache.mortise",
           "src/gitdep.mortise",
-          "src/vendor.mortise"
+          "src/vendor.mortise",
+          "src/version.mortise"
         ]
       }
     ]

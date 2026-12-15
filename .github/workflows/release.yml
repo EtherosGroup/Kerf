@@ -1,0 +1,73 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: 构建并发布发行包
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: 检出 Kerf
+        uses: actions/checkout@v4
+
+      - name: 检出 Mortise（工具链）
+        uses: actions/checkout@v4
+        with:
+          repository: EtherosGroup/Mortise
+          ref: ${{ vars.MORTISE_REF || 'master' }}
+          path: mortise
+
+      - name: 构建 mortisec
+        working-directory: mortise/compiler
+        run: make -j"$(nproc)"
+
+      - name: 写入版本号
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          sed -i "s/return \"[^\"]*\"; }/return \"$VERSION\"; }/" src/version.mortise
+          grep KERF_VERSION src/version.mortise
+
+      - name: 构建 Kerf
+        shell: bash
+        run: |
+          set -euo pipefail
+          export KERF_MORTISEC="$PWD/mortise/compiler/build/mortisec"
+          export KERF_STDLIB="$PWD/mortise/stdlib/mortise"
+          ./bootstrap.sh
+
+      - name: 端到端回归
+        shell: bash
+        run: |
+          set -euo pipefail
+          export KERF_MORTISEC="$PWD/mortise/compiler/build/mortisec"
+          export KERF_STDLIB="$PWD/mortise/stdlib/mortise"
+          ./tests/run.sh
+
+      - name: 打包发行物
+        shell: bash
+        run: |
+          set -euo pipefail
+          export KERF_VERSION="${GITHUB_REF_NAME#v}"
+          export MORTISEC="$PWD/mortise/compiler/build/mortisec"
+          export STDLIB="$PWD/mortise/stdlib/mortise"
+          ./scripts/package.sh
+
+      - name: 创建或更新 GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/*.tar.gz dist/SHA256SUMS --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" --title "Kerf $GITHUB_REF_NAME" --generate-notes dist/*.tar.gz dist/SHA256SUMS
+          fi

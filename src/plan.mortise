@@ -147,12 +147,28 @@ public class ToolchainInfo {
 
 /* ---- 工具链定位 ---- */
 
+/* 可执行文件所在目录：readlink("/proc/self/exe")；读不到返回空串 */
+public char[] selfDir() {
+    char[] buf = heapChars(4096);
+    char[] p = "/proc/self/exe";
+    s64 r = (s64)sys::invoke(89, (u64)&p[0], (u64)&buf[0], (u64)4095, 0, 0, 0);
+    if (r <= 0) return "";
+    char[] exe = slice(buf, 0, (usize)r);
+    return dirOf(exe);
+}
+
 public char[] resolveMortisec(char[] root) {
     char[] buf = heapChars(4096);
     s32 n = getenv("KERF_MORTISEC", buf);
     if (n > 0) {
         char[] p = slice(buf, 0, (usize)n);
         if (isFile(p)) return normalize(p);
+    }
+    /* 发行包布局：<包根>/bin/kerf 与 <包根>/lib/kerf/mortisec */
+    char[] sd = selfDir();
+    if (len(sd) > 0) {
+        char[] bm = join(sd, "../lib/kerf/mortisec");
+        if (isFile(bm)) return normalize(bm);
     }
     char[] found = findExe("mortisec");
     if (found != null) return normalize(found);
@@ -167,6 +183,17 @@ public char[] resolveStdlib(char[] root, char[] mortisec) {
     if (n > 0) {
         char[] p = slice(buf, 0, (usize)n);
         if (isDir(p)) return normalize(p);
+    }
+    /* 发行包布局：与 kerf 同包的标准库 */
+    char[] sd = selfDir();
+    if (len(sd) > 0) {
+        char[] bs = join(sd, "../lib/kerf/stdlib/mortise");
+        if (isDir(bs)) return normalize(bs);
+    }
+    /* mortisec 同目录的 stdlib/mortise */
+    if (mortisec != null && len(mortisec) > 0) {
+        char[] sib = join(dirOf(mortisec), "stdlib/mortise");
+        if (isDir(sib)) return normalize(sib);
     }
     if (mortisec != null && len(mortisec) > 0) {
         char[] repo = dirOf(dirOf(dirOf(mortisec)));

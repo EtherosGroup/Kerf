@@ -1,0 +1,11 @@
+/*
+ * kerf.version —— 版本号
+ *
+ * 发布流程按 tag 改写这里的字符串；本地开发保持默认值
+ */
+
+package kerf;
+
+namespace app;
+
+public char[] KERF_VERSION() { return "0.1.0"; }

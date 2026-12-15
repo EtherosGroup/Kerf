@@ -791,6 +791,26 @@ if [ -x build/kerf/dev/host/kerf ]; then ok "自举产物存在"; else bad "自�
 if ./build/kerf/dev/host/kerf version > "$WORK/selfver.txt" 2>&1; then ok "自举产物可运行"; else bad "自举产物不可运行"; fi
 cd "$WORK"
 
+# ---- 发行包布局：kerf 从自身位置找工具链（环境变量不设） ----
+mkdir -p bundle/bin bundle/lib/kerf/stdlib
+cp "$KERF" bundle/bin/kerf
+cp "$KERF_MORTISEC" bundle/lib/kerf/mortisec
+cp -R "$KERF_STDLIB" bundle/lib/kerf/stdlib/mortise
+env -u KERF_MORTISEC -u KERF_STDLIB bundle/bin/kerf version > ver.txt 2>&1
+expect_exit "发行包布局 version 退出码 0" 0 $?
+expect_has "发行包布局 version 输出" "kerf 0.1.0" ver.txt
+mkdir -p bh/src
+cat > bh/kerf.json <<'EOF'
+{ "schema": 1, "package": { "name": "bh", "version": "0.1.0" }, "targets": { "bin": [ { "name": "bh", "sources": ["src/main.mortise"] } ] }, "dependencies": {} }
+EOF
+printf 'package bh;\nnamespace main;\nimport mortise.io.stdio::*;\ns32 main() { println("hello bundle"); return 0; }\n' > bh/src/main.mortise
+cd "$WORK/bh"
+env -u KERF_MORTISEC -u KERF_STDLIB ../bundle/bin/kerf build > ../bundlebuild.txt 2>&1
+expect_exit "发行包布局 build 退出码 0" 0 $?
+env -u KERF_MORTISEC -u KERF_STDLIB ../bundle/bin/kerf run > ../bundlerun.txt 2>&1
+expect_has "发行包布局 run 输出" "hello bundle" ../bundlerun.txt
+cd "$WORK"
+
 echo "----"
 echo "kerf 端到端：$pass PASS / $fail FAIL"
 [ "$fail" = 0 ] || exit 1
