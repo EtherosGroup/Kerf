@@ -232,7 +232,7 @@ void noticeStderr(char[] msg) {
 
 /* 锁文件过期时重写；首次写入不提示，更新提示一行 */
 void updateLockFile(char[] root, ToolchainInfo& tc, MemberSet& set, LockState& ls, char[] edition) {
-    if (writeLock(root, tc.version, tc.hash, tc.stdlib, tc.stdlibHash, edition, set) != 0) {
+    if (writeLock(root, tc, edition, set) != 0) {
         noticeStderr(concat("锁文件写入失败：", join(root, "Kerf.lock")));
         return;
     }
@@ -271,7 +271,7 @@ s32 buildPackage(Manifest& root, Cli& c, SignalFd& sig) {
     if (!p.ok) return fail("构建", p.error, 2);
     MemberSet set = new MemberSet();
     set.add(root.name, root.version, memberSourceDigest(&root, &g));
-    LockState ls = inspectLock(root.root, tc.version, tc.hash, tc.stdlibHash, root.edition, set);
+    LockState ls = inspectLock(root.root, tc, root.edition, set);
     s32 lc = lockCheck(c, ls);
     if (lc != 0) return lc;
     char[] lockErr = lockBuild(p.root);
@@ -334,7 +334,7 @@ s32 buildWorkspace(Manifest& root, Cli& c, SignalFd& sig) {
         set.add(mem.manifest.name, mem.manifest.version, mem.digest);
         i = i + 1;
     }
-    LockState ls = inspectLock(root.root, tc.version, tc.hash, tc.stdlibHash, root.edition, set);
+    LockState ls = inspectLock(root.root, tc, root.edition, set);
     s32 lc = lockCheck(c, ls);
     if (lc != 0) return lc;
     char[] lockErr = lockBuild(root.root);
@@ -604,7 +604,7 @@ void appendLockStatus(Text& t, char[] root, ToolchainInfo& tc, MemberSet& set, c
         t.add(",\"status\":\"unknown\"}");
         return;
     }
-    LockState ls = inspectLock(root, tc.version, tc.hash, tc.stdlibHash, edition, set);
+    LockState ls = inspectLock(root, tc, edition, set);
     t.add(",\"status\":");
     jsonString(t, lockStatus(ls));
     t.add("}");

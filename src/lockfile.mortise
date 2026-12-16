@@ -1,8 +1,9 @@
 /*
  * kerf.lockfile —— Kerf.lock 读写与一致性比较
  *
- * 锁文件是 JSON：format / toolchain（version 全文 + 二进制 SHA-256）/
- * stdlib（目录 + 树 SHA-256）/ members（name / version / sourceDigest）
+ * 锁文件是 JSON：format（kerf-lock/2）/ toolchain（name / version / abi / edition /
+ * commit / target / sha256）/ stdlib（目录 + 树 SHA-256）/ members（name / version / sourceDigest）
+ * 读取 kerf-lock/1 旧锁时只比较 toolchain.sha256
  * sourceDigest = 成员源码与依赖源码的「绝对路径 + 内容哈希」联合哈希
  * 比较按成员顺序逐项进行；工具链、标准库、成员集合、源码任一不同即陈旧
  */
@@ -16,6 +17,7 @@ import kerf.fsutil::*;
 import kerf.manifest::*;
 import kerf.graph::*;
 import kerf.jdoc::*;
+import kerf.plan::*;
 import mortise.io.fs::*;
 
 public class MemberInfo {
@@ -134,7 +136,7 @@ private char[] joinReasons(bool toolchain, bool edition, bool stdlib, bool membe
 }
 
 /* 读锁文件并与期望值比较；文件缺失时 exists=false，解析失败时 valid=false */
-public LockState inspectLock(char[] root, char[] version, char[] toolchainHash, char[] stdlibHash, char[] edition, MemberSet& want) {
+public LockState inspectLock(char[] root, ToolchainInfo& tc, char[] edition, MemberSet& want) {
     LockState st = new LockState();
     st.path = copyOf(join(root, "Kerf.lock"));
     if (!isFile(st.path)) {
@@ -152,18 +154,30 @@ public LockState inspectLock(char[] root, char[] version, char[] toolchainHash, 
             } else {
                 s32 r = d.root();
                 char[] fmt = fieldStr(d, r, "format");
-                if (!eq(fmt, "kerf-lock/1")) {
+                bool v2 = eq(fmt, "kerf-lock/2");
+                bool v1 = eq(fmt, "kerf-lock/1");
+                if (!v2 && !v1) {
                     markInvalid(st);
                 } else {
                     s32 tl = d.child(r, "toolchain");
-                    char[] lv = fieldStr(d, tl, "version");
                     char[] lh = fieldStr(d, tl, "sha256");
+                    bool tlChanged = !eq(lh, tc.hash);
+                    if (v2) {
+                        char[] ln = fieldStr(d, tl, "name");
+                        char[] lv = fieldStr(d, tl, "version");
+                        char[] la = rawField(d, tl, "abi");
+                        char[] le = fieldStr(d, tl, "edition");
+                        char[] lc = fieldStr(d, tl, "commit");
+                        char[] lt = fieldStr(d, tl, "target");
+                        if (!eq(ln, tc.name) || !eq(lv, tc.ver) || !eq(la, tc.abi) ||
+                            !eq(le, tc.verEdition) || !eq(lc, tc.commit) || !eq(lt, tc.target)) tlChanged = true;
+                    }
                     s32 sl = d.child(r, "stdlib");
                     char[] sh = fieldStr(d, sl, "sha256");
-                    char[] le = fieldStr(d, r, "edition");
-                    st.toolchainChanged = !eq(lv, version) || !eq(lh, toolchainHash);
-                    st.editionChanged = !eq(le, edition);
-                    st.stdlibChanged = !eq(sh, stdlibHash);
+                    char[] le2 = fieldStr(d, r, "edition");
+                    st.toolchainChanged = tlChanged;
+                    st.editionChanged = !eq(le2, edition);
+                    st.stdlibChanged = !eq(sh, tc.stdlibHash);
                     s32 ms = d.child(r, "members");
                     usize n = 0;
                     if (ms >= 0 && d.isArray(ms)) n = d.count(ms);
@@ -194,19 +208,29 @@ public char[] lockStatus(LockState& st) {
     return "match";
 }
 
-public s32 writeLock(char[] root, char[] version, char[] toolchainHash, char[] stdlibPath, char[] stdlibHash, char[] edition, MemberSet& set) {
+public s32 writeLock(char[] root, ToolchainInfo& tc, char[] edition, MemberSet& set) {
     Text t = new Text(4096);
-    t.add("{\n  \"format\": \"kerf-lock/1\",\n");
-    t.add("  \"toolchain\": {\n    \"version\": ");
-    jsonString(t, version);
+    t.add("{\n  \"format\": \"kerf-lock/2\",\n");
+    t.add("  \"toolchain\": {\n    \"name\": ");
+    jsonString(t, tc.name);
+    t.add(",\n    \"version\": ");
+    jsonString(t, tc.ver);
+    t.add(",\n    \"abi\": ");
+    if (isDigits(tc.abi)) t.add(tc.abi); else jsonString(t, tc.abi);
+    t.add(",\n    \"edition\": ");
+    jsonString(t, tc.verEdition);
+    t.add(",\n    \"commit\": ");
+    jsonString(t, tc.commit);
+    t.add(",\n    \"target\": ");
+    jsonString(t, tc.target);
     t.add(",\n    \"sha256\": ");
-    jsonString(t, toolchainHash);
+    jsonString(t, tc.hash);
     t.add("\n  },\n  \"edition\": ");
     jsonString(t, edition);
     t.add(",\n  \"stdlib\": {\n    \"path\": ");
-    jsonString(t, stdlibPath);
+    jsonString(t, tc.stdlib);
     t.add(",\n    \"sha256\": ");
-    jsonString(t, stdlibHash);
+    jsonString(t, tc.stdlibHash);
     t.add("\n  },\n  \"members\": [\n");
     usize i = 0;
     while (i < set.count) {
@@ -221,4 +245,23 @@ public s32 writeLock(char[] root, char[] version, char[] toolchainHash, char[] s
     }
     t.add("  ]\n}\n");
     return writeText(join(root, "Kerf.lock"), t.value());
+}
+
+private bool isDigits(char[] s) {
+    if (len(s) == 0) return false;
+    usize i = 0;
+    while (i < len(s)) {
+        if (s[i] < '0' || s[i] > '9') return false;
+        i = i + 1;
+    }
+    return true;
+}
+
+private char[] rawField(Doc& d, s32 node, char[] key) {
+    if (node < 0) return "";
+    s32 c = d.child(node, key);
+    if (c < 0) return "";
+    char[] v = d.raw(c);
+    if (v == null) return "";
+    return v;
 }

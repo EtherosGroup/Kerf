@@ -137,11 +137,17 @@ workspace 根：
 
 ```json
 {
-  "format": "kerf-lock/1",
+  "format": "kerf-lock/2",
   "toolchain": {
-    "version": "mortisec 0.1.0\nabi 2\ncommit 324f0aa\ntarget host x86_64 little-endian\n",
+    "name": "mortisec",
+    "version": "0.1.0",
+    "abi": 2,
+    "edition": "2026",
+    "commit": "d0c30c1",
+    "target": "host x86_64 little-endian",
     "sha256": "<mortisec 二进制 SHA-256>"
   },
+  "edition": "2026",
   "stdlib": {
     "path": "<标准库目录>",
     "sha256": "<目录树 SHA-256>"
@@ -154,10 +160,14 @@ workspace 根：
 
 | 字段 | 含义 |
 | --- | --- |
-| `toolchain.version` | `mortisec --version` 全文 |
+| `toolchain.name` / `version` | `mortisec --version` 首行的名字与版本号 |
+| `toolchain.abi` / `edition` / `commit` / `target` | `--version` 的 abi / edition / commit / target 各行 |
 | `toolchain.sha256` | mortisec 二进制 SHA-256 |
+| `edition` | 项目清单的 `package.edition` |
 | `stdlib.sha256` | 标准库目录树 SHA-256 |
 | `members[].sourceDigest` | 成员源码与依赖源码的路径 + 内容联合哈希 |
+
+读取 `kerf-lock/1` 旧锁时只按 `toolchain.sha256` 与其余字段比较；锁文件在下一次重写时升级为 `kerf-lock/2`。
 
 行为：
 
@@ -233,7 +243,7 @@ design/logo/      标志、字标与 social preview（见 design/logo/README.md�
 ## 回归
 
 ```sh
-./tests/run.sh     # 152 条端到端断言（含 git 依赖、vendor、依赖树与 why）
+./tests/run.sh     # 154 条端到端断言（含 git 依赖、vendor、依赖树与 why）
 ```
 
 ## 安装与发行包

@@ -491,9 +491,11 @@ expect_exit "workspace 构建退出码 0" 0 $?
 [ -x build/kerf/app/dev/host/wsapp ] && ok "workspace 成员 app 产物" || bad "workspace 成员 app 产物缺失"
 [ -x build/kerf/tool/dev/host/tool ] && ok "workspace 成员 tool 产物" || bad "workspace 成员 tool 产物缺失"
 [ -f Kerf.lock ] && ok "workspace 生成锁文件" || bad "workspace 未生成锁文件"
-expect_has "锁文件格式" "kerf-lock/1" Kerf.lock
+expect_has "锁文件格式" "kerf-lock/2" Kerf.lock
 expect_has "锁文件成员摘要" "sourceDigest" Kerf.lock
 expect_has "锁文件工具链" "\"toolchain\":" Kerf.lock
+expect_has "锁文件工具链 abi" "\"abi\":" Kerf.lock
+expect_has "锁文件工具链 commit" "\"commit\":" Kerf.lock
 expect_has "锁文件标准库" "\"stdlib\":" Kerf.lock
 ./build/kerf/app/dev/host/wsapp > ../wsrun.txt 2>&1
 expect_exit "workspace 成员运行退出码 0" 0 $?

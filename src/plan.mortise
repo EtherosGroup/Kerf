@@ -130,7 +130,13 @@ public class Plan {
 public class ToolchainInfo {
     public char[] mortisec;
     public char[] stdlib;
-    public char[] version;
+    public char[] version;       /* --version 全文（显示用） */
+    public char[] name;          /* 首行第一个词：mortisec */
+    public char[] ver;           /* 首行第二个词：0.1.0 */
+    public char[] abi;           /* abi 行 */
+    public char[] verEdition;    /* edition 行（编译器默认 edition） */
+    public char[] commit;        /* commit 行 */
+    public char[] target;        /* target 行 */
     public char[] hash;
     public char[] stdlibHash;
     public bool ok;
@@ -140,10 +146,62 @@ public class ToolchainInfo {
         this.mortisec = "";
         this.stdlib = "";
         this.version = "";
+        this.name = "";
+        this.ver = "";
+        this.abi = "";
+        this.verEdition = "";
+        this.commit = "";
+        this.target = "";
         this.hash = "";
         this.stdlibHash = "";
         this.ok = false;
         this.error = "";
+    }
+}
+
+/* --version 文本拆成字段：首行 name version，其余行 key value（value 取首个空格后的余文） */
+public void parseVersionFields(ToolchainInfo& tc) {
+    char[] text = tc.version;
+    usize n = len(text);
+    usize i = 0;
+    s32 lineNo = 0;
+    while (i < n) {
+        usize st = i;
+        while (i < n && text[i] != (char)10) i = i + 1;
+        usize en = i;
+        if (i < n) i = i + 1;
+        if (en > st && text[en - 1] == (char)13) en = en - 1;
+        if (en <= st) continue;
+        char[] line = slice(text, st, en);
+        usize l = len(line);
+        usize sp = l;
+        usize k = 0;
+        while (k < l) {
+            if (line[k] == ' ') { sp = k; break; }
+            k = k + 1;
+        }
+        if (sp >= l) {
+            if (lineNo == 0) tc.name = copyOf(line);
+            lineNo = lineNo + 1;
+            continue;
+        }
+        char[] key = slice(line, 0, sp);
+        usize vs = sp + 1;
+        while (vs < l && line[vs] == ' ') vs = vs + 1;
+        char[] val = slice(line, vs, l);
+        if (lineNo == 0) {
+            tc.name = copyOf(key);
+            tc.ver = copyOf(val);
+        } else if (eq(key, "abi")) {
+            tc.abi = copyOf(val);
+        } else if (eq(key, "edition")) {
+            tc.verEdition = copyOf(val);
+        } else if (eq(key, "commit")) {
+            tc.commit = copyOf(val);
+        } else if (eq(key, "target")) {
+            tc.target = copyOf(val);
+        }
+        lineNo = lineNo + 1;
     }
 }
 
@@ -253,6 +311,7 @@ public ToolchainInfo probeToolchain(char[] root) {
         runCaptured(mc, "--version", root, 60000, verPath, verErr, st);
         char[] ver = readText(verPath);
         tc.version = ver == null ? "" : copyOf(ver);
+        parseVersionFields(tc);
         remove(verPath);
         remove(verErr);
         tc.ok = true;
