@@ -31,7 +31,7 @@ Mortise 项目的构建驱动：清单解析、依赖图、并行调用 `mortise
 | `kerf tree` | 输出依赖树（包名 + 版本，重复出现的依赖标 `*`）；workspace 根逐成员打印；`--json` 输出 `kerf-tree/1`（完整展开） |
 | `kerf why <导入路径>` | 查 import 的提供方（含传递依赖）；未命中退出码 3；`--json` 输出 `kerf-why/1` |
 | `kerf task <名> [参数...]` | 执行清单 `tasks` 声明的可执行文件（`bin` 相对包根 + `args` 数组，不经 shell）；`--` 之后追加参数；退出码透传（信号 128+signo） |
-| `kerf toolchain` | 打印解析后的工具链：mortisec 路径、版本块（版本/abi/commit/target）、工具链哈希、标准库路径与哈希；`--json` 输出 `kerf-toolchain/1` |
+| `kerf toolchain` | 打印解析后的工具链：mortisec 路径、版本块（版本/abi/edition/commit/target）、工具链哈希、标准库路径与哈希；`--json` 输出 `kerf-toolchain/1` |
 | `kerf vendor` | 依赖源码树复制到 `vendor/<名称>/`，清单条目改写为 path |
 | `kerf add <依赖> --path <目录>` | 写入 path 依赖 |
 
@@ -46,7 +46,7 @@ Mortise 项目的构建驱动：清单解析、依赖图、并行调用 `mortise
 ```json
 {
   "schema": 1,
-  "package": { "name": "hello", "version": "0.1.0", "edition": "2026", "license": "Apache-2.0" },
+  "package": { "name": "hello", "version": "0.1.0", "edition": "1", "license": "Apache-2.0" },
   "build": { "target": "host", "opt": true, "gc": true, "debug": false, "boundsCheck": false, "warnings": true },
   "targets": {
     "bin": [ { "name": "hello", "sources": ["src/main.mortise"] } ],
@@ -99,7 +99,7 @@ workspace 根：
 规则：
 
 - `schema` 必须是 1；未知字段报错
-- `package.edition` 是语言 edition（缺省 `2026`），构建与检查时传给 `mortisec --edition`；`Kerf.lock` 记录该值，变化视为锁文件过期
+- `package.edition` 是字符串字段，取语言 edition 整数（缺省 `1`；旧别名 `2026` 等价 `1`），构建与检查时透传给 `mortisec --edition`；`Kerf.lock` 记录该值，变化视为锁文件过期
 - `targets.bin` 的源文件必须含 `main`；`targets.lib` 不得含 `main`
 - `dependencies` 的键 = 依赖包名，值取 `path` 或 `git` 之一：`path` 是相对当前清单目录的目录；`git` 是仓库地址或本地路径，可带 `rev` / `branch` / `tag`
 - git 依赖取用到 `<包根>/build/kerf/git/<名称>-<短 rev>/`，目录内 `.kerf-rev` 记录完整修订；`<名称>.index` 记录地址与引用，命中即复用（离线可用）
@@ -140,14 +140,14 @@ workspace 根：
   "format": "kerf-lock/2",
   "toolchain": {
     "name": "mortisec",
-    "version": "0.1.0",
-    "abi": 2,
-    "edition": "2026",
+    "version": "1.0.0",
+    "abi": 5,
+    "edition": "1",
     "commit": "d0c30c1",
     "target": "host x86_64 little-endian",
     "sha256": "<mortisec 二进制 SHA-256>"
   },
-  "edition": "2026",
+  "edition": "1",
   "stdlib": {
     "path": "<标准库目录>",
     "sha256": "<目录树 SHA-256>"
@@ -243,7 +243,7 @@ design/logo/      标志、字标与 social preview（见 design/logo/README.md�
 ## 回归
 
 ```sh
-./tests/run.sh     # 154 条端到端断言（含 git 依赖、vendor、依赖树与 why）
+./tests/run.sh     # 163 条端到端断言（含 git 依赖、vendor、依赖树与 why）
 ```
 
 ## 安装与发行包
