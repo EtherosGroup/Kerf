@@ -3,7 +3,7 @@
   "package": {
     "name": "kerf",
     "version": "0.1.0",
-    "edition": "2026",
+    "edition": "1",
     "license": "Apache-2.0"
   },
   "build": {

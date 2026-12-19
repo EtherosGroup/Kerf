@@ -2,7 +2,7 @@
  * kerf.manifest —— kerf.json 加载与校验
  *
  * 默认值集中在这一层：构建选项缺省 target=host / opt=true / gc=true / debug=false /
- * boundsCheck=false / warnings=false
+ * boundsCheck=false / warnings=false；package.edition 缺省 1
  * 校验：schema 必须是 1；未知字段报错；bin 目标必须有 main，lib 目标不得有 main；
  * 依赖取 path 或 git 二选一；git 可带 rev / branch / tag，缺省为远端默认分支
  * 源文件与 path 依赖一律相对清单所在目录解析并归一化为绝对路径；
@@ -69,7 +69,7 @@ public class Manifest {
         this.root = ".";
         this.name = "";
         this.version = "0.0.0";
-        this.edition = "2026";
+        this.edition = "1";
         this.license = "";
         this.buildTarget = "host";
         this.opt = true;
@@ -642,7 +642,7 @@ public char[] defaultManifest(char[] name) {
     jsonString(t, name);
     t.add(",\n");
     t.add("    \"version\": \"0.1.0\",\n");
-    t.add("    \"edition\": \"2026\",\n");
+    t.add("    \"edition\": \"1\",\n");
     t.add("    \"license\": \"Apache-2.0\"\n");
     t.add("  },\n");
     t.add("  \"build\": {\n");

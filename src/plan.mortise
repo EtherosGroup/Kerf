@@ -106,7 +106,7 @@ public class Plan {
         this.tmpDir = "";
         this.target = "host";
         this.profile = "dev";
-        this.edition = "2026";
+        this.edition = "1";
         this.hcache = new Cache();
         this.toolchainText = "";
         this.toolchainHash = "";
@@ -132,7 +132,7 @@ public class ToolchainInfo {
     public char[] stdlib;
     public char[] version;       /* --version 全文（显示用） */
     public char[] name;          /* 首行第一个词：mortisec */
-    public char[] ver;           /* 首行第二个词：0.1.0 */
+    public char[] ver;           /* 首行第二个词：1.0.0 */
     public char[] abi;           /* abi 行 */
     public char[] verEdition;    /* edition 行（编译器默认 edition） */
     public char[] commit;        /* commit 行 */
