@@ -47,12 +47,14 @@ cd "$WORK" || exit 1
 expect_exit "new 退出码 0" 0 $?
 [ -f hello/kerf.json ] && ok "new 生成清单" || bad "new 未生成清单"
 [ -f hello/src/main.mortise ] && ok "new 生成入口" || bad "new 未生成入口"
+expect_has "new 清单缺省 edition 1" '"edition": "1"' hello/kerf.json
 
 mkdir plain
 cd plain
 "$KERF" init > ../init.txt 2>&1
 expect_exit "init 退出码 0" 0 $?
 [ -f kerf.json ] && ok "init 生成清单" || bad "init 未生成清单"
+expect_has "init 清单缺省 edition 1" '"edition": "1"' kerf.json
 cd ..
 
 # ---- build / run / 增量 ----
@@ -61,6 +63,7 @@ cd hello
 expect_exit "build 退出码 0" 0 $?
 [ -x build/kerf/dev/host/hello ] && ok "build 产出 ELF" || bad "build 未产出 ELF"
 [ -f Kerf.lock ] && ok "build 生成锁文件" || bad "build 未生成锁文件"
+expect_has "缺省 edition 锁文件记录 1" '"edition": "1"' Kerf.lock
 [ -f build/kerf/dev/host/hash.txt ] && ok "build 写入哈希缓存" || bad "build 未写入哈希缓存"
 "$KERF" run > ../run.txt 2>&1
 expect_exit "run 退出码 0" 0 $?
@@ -190,6 +193,8 @@ expect_has "why --json 格式" "kerf-why/1" ../../why.json
 "$KERF" toolchain > ../../tc.txt 2>&1
 expect_exit "toolchain 退出码 0" 0 $?
 expect_has "toolchain 输出 mortisec" "^mortisec " ../../tc.txt
+expect_has "toolchain 版本块含 1.0.0" "  mortisec 1.0.0" ../../tc.txt
+expect_has "toolchain 版本块含 edition 1" "  edition 1" ../../tc.txt
 expect_has "toolchain 输出哈希" "^工具链哈希 " ../../tc.txt
 "$KERF" toolchain --json > ../../tc.json 2>&1
 expect_has "toolchain --json 格式" "kerf-toolchain/1" ../../tc.json
@@ -796,17 +801,30 @@ cd "$WORK"
 # ---- edition：清单传给 mortisec，锁文件记录 ----
 mkdir -p ed/src
 cat > ed/kerf.json <<'EOF'
-{ "schema": 1, "package": { "name": "ed", "version": "0.1.0", "edition": "2026" }, "targets": { "bin": [ { "name": "ed", "sources": ["src/main.mortise"] } ] }, "dependencies": {} }
+{ "schema": 1, "package": { "name": "ed", "version": "0.1.0", "edition": "1" }, "targets": { "bin": [ { "name": "ed", "sources": ["src/main.mortise"] } ] }, "dependencies": {} }
 EOF
 printf 'package ed;\nnamespace main;\ns32 main() { return 0; }\n' > ed/src/main.mortise
 cd ed
 "$KERF" build > ../ed.txt 2>&1
-expect_exit "edition 构建退出码 0" 0 $?
-expect_has "锁文件记录 edition" '"edition": "2026"' Kerf.lock
-sed -i 's/"edition": "2026"/"edition": "2099"/' kerf.json
+expect_exit "edition 1 构建退出码 0" 0 $?
+expect_has "锁文件记录 edition 1" '"edition": "1"' Kerf.lock
+sed -i 's/"edition": "1"/"edition": "2099"/' kerf.json
 "$KERF" check > ../edbad.txt 2>&1
 expect_exit "未知 edition 退出码 1" 1 $?
 expect_has "未知 edition 报错" "unknown edition '2099'" ../edbad.txt
+expect_has "未知 edition 报错 supported 1" "(supported: 1)" ../edbad.txt
+cd ..
+mkdir -p edalias/src
+cat > edalias/kerf.json <<'EOF'
+{ "schema": 1, "package": { "name": "edalias", "version": "0.1.0", "edition": "2026" }, "targets": { "bin": [ { "name": "edalias", "sources": ["src/main.mortise"] } ] }, "dependencies": {} }
+EOF
+printf 'package edalias;\nnamespace main;\ns32 main() { return 0; }\n' > edalias/src/main.mortise
+cd edalias
+"$KERF" build > ../eda.txt 2>&1
+expect_exit "edition 2026 别名构建退出码 0" 0 $?
+expect_has "别名构建锁文件记录 edition 2026" '"edition": "2026"' Kerf.lock
+sed -n '/"toolchain"/,/}/p' Kerf.lock > ../edat.txt
+expect_has "别名构建工具链 edition 为默认 1" '"edition": "1"' ../edat.txt
 cd ..
 
 # ---- 发行包布局：kerf 从自身位置找工具链（环境变量不设） ----
